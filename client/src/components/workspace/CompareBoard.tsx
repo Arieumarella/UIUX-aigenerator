@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Monitor, Smartphone } from 'lucide-react';
 import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
+import { buildFontsHeadTags } from '../../../../shared/fonts';
 
 interface Props {
   html: string;
@@ -29,7 +30,7 @@ export default function CompareBoard({ html, screenTitle, screenSlug, tokens, da
       .map(([k, v]) => `${k}: ${v};`)
       .join(' ');
     const safe = sanitizePreviewHtml(html);
-    return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script><style>:root{${tokensCss}}*{box-sizing:border-box;}html,body{margin:0;padding:0;min-height:100%;}</style></head><body>${safe}</body></html>`;
+    return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>${buildFontsHeadTags(tokens)}<style>:root{${tokensCss}}*{box-sizing:border-box;}html,body{margin:0;padding:0;min-height:100%;}</style></head><body>${safe}</body></html>`;
   }, [html, tokens, darkPreview]);
 
   const avail = Math.max(360, boardW - 96);

@@ -10,7 +10,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import { createJob, getJob } from '../services/jobRunner.js';
 import { composeSystemPrompt, ensureProjectDna, pickModelForJob } from '../services/skillEngine.js';
 import { getRouterConfig } from '../services/settingsService.js';
-import { replaceElementByUid, replaceSharedPart, sanitizeAiHtml } from '../services/htmlDom.js';
+import { replaceElementByUid, replaceSharedPart, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
 import { cancelBatch, getBatch, startBatch } from '../services/batchRunner.js';
 import { cleanupOldExports } from '../services/bootstrap.js';
 import type { ChatMessage } from '../services/routerClient.js';
@@ -24,6 +24,7 @@ import {
   extractJson,
   GENERATE_SCREEN_PROMPT,
   GENERATE_STATE_PROMPT,
+  PLAN_ADDITIONAL_SCREENS_PROMPT,
   PRD_GENERATE_PROMPT,
   PRD_QUESTIONS_PROMPT,
   screenContextFor,
@@ -42,10 +43,35 @@ function requireProject(id: string) {
   return db.select().from(projects).where(eq(projects.id, id)).get();
 }
 
+interface RawPlannedScreen {
+  slug?: string;
+  title?: string;
+  description?: string;
+  html?: string;
+}
+
+function extractScreenItems(parsed: unknown): RawPlannedScreen[] {
+  let raw: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    raw = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.screens)) raw = obj.screens;
+    else if (Array.isArray(obj.new_screens)) raw = obj.new_screens;
+    else if (Array.isArray(obj.pages)) raw = obj.pages;
+  }
+  return raw.filter((item): item is RawPlannedScreen => {
+    if (!item || typeof item !== 'object') return false;
+    const entry = item as RawPlannedScreen;
+    return Boolean(String(entry.title || '').trim() || String(entry.slug || '').trim());
+  });
+}
+
 const RESPONSE_JSON = new Set<JobType>([
   'prd_questions',
   'prd_generate',
   'extract_plan',
+  'plan_screens',
   'apply_comments',
   'autofix',
   'chat_edit',
@@ -99,11 +125,33 @@ aiRoutes.post('/start', async (c) => {
   const input = body.input || {};
   const fastMode = Boolean(input.fastMode);
 
+  let screenHint: { slug?: string; title?: string; description?: string; instruction?: string } | undefined;
+  if (jobType === 'generate_screen' && projectId) {
+    const project = requireProject(projectId);
+    const plan = input.plan as ScreenPlanItem[] | undefined;
+    const siblings = project ? (JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[]) : [];
+    const item = (plan || siblings).find((p) => p.slug === input.slug);
+    screenHint = {
+      slug: item?.slug || String(input.slug || ''),
+      title: item?.title,
+      description: item?.description || (typeof input.notes === 'string' ? input.notes : undefined),
+    };
+  } else if (jobType === 'vision_to_ui') {
+    screenHint = {
+      slug: typeof input.slug === 'string' ? input.slug : undefined,
+      title: typeof input.title === 'string' ? input.title : undefined,
+      description: typeof input.instructions === 'string' ? input.instructions : undefined,
+    };
+  } else if (jobType === 'chat_edit') {
+    screenHint = { instruction: typeof input.instruction === 'string' ? input.instruction : undefined };
+  }
+
   let messages: ChatMessage[] = [];
   const system = composeSystemPrompt(jobType, projectId, screenId, {
     screenContext: USER_PROMPT_HAS_SCREEN_HTML.has(jobType) ? '' : screenContextFor(screenId),
     assetManifest: projectId && NEEDS_ASSET_MANIFEST.has(jobType) ? assetManifestFor(projectId) : '',
     fastMode,
+    screenHint,
   });
 
   switch (jobType) {
@@ -124,6 +172,54 @@ aiRoutes.post('/start', async (c) => {
       const project = projectId ? requireProject(projectId) : null;
       if (!project) return c.json({ error: 'projectId required' }, 400);
       messages = [{ role: 'user', content: EXTRACT_PLAN_PROMPT(project.prdMarkdown, project.platform, project.targetStack) }];
+      break;
+    }
+    case 'plan_screens': {
+      const project = projectId ? requireProject(projectId) : null;
+      if (!project) return c.json({ error: 'projectId required' }, 400);
+      const prompt = String(input.prompt || '').trim();
+      if (!prompt) return c.json({ error: 'prompt required' }, 400);
+      const existingRows = db
+        .select()
+        .from(screens)
+        .where(eq(screens.projectId, project.id))
+        .orderBy(asc(screens.orderIndex))
+        .all();
+      const requestedRefs = Array.isArray(input.referenceScreenIds)
+        ? (input.referenceScreenIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      const defaultRefs = existingRows.some((s) => s.htmlContent?.trim())
+        ? existingRows.filter((s) => s.htmlContent?.trim()).map((s) => s.id)
+        : existingRows.map((s) => s.id);
+      const refIdSet = new Set<string>(requestedRefs.length ? requestedRefs : defaultRefs);
+      const existingScreens = existingRows.map((s) => {
+        const isReference = refIdSet.has(s.id);
+        return {
+          slug: s.slug,
+          title: s.title,
+          description: s.description || '',
+          digest: summarizeScreenHtml(s.htmlContent, isReference ? 700 : 280),
+          isReference,
+        };
+      });
+      const rawCount = Number(input.requestedCount);
+      const requestedCount = Number.isInteger(rawCount) && rawCount >= 1 && rawCount <= 10 ? rawCount : undefined;
+      messages = [
+        {
+          role: 'user',
+          content: PLAN_ADDITIONAL_SCREENS_PROMPT({
+            projectName: project.name,
+            projectDescription: project.description || '',
+            platform: project.platform,
+            targetStack: project.targetStack,
+            stylePreset: project.stylePreset,
+            prdExcerpt: project.prdMarkdown || '',
+            existingScreens,
+            userPrompt: prompt,
+            requestedCount,
+          }),
+        },
+      ];
       break;
     }
     case 'generate_screen': {
@@ -221,11 +317,12 @@ aiRoutes.post('/start', async (c) => {
         .where(eq(screens.projectId, project.id))
         .orderBy(asc(screens.orderIndex))
         .all();
-      const inventory: (ScreenPlanItem & { hasHtml?: boolean })[] = existingRows.map((s) => ({
+      const inventory: (ScreenPlanItem & { hasHtml?: boolean; digest?: string })[] = existingRows.map((s) => ({
         slug: s.slug,
         title: s.title,
         description: s.description || undefined,
         hasHtml: Boolean(s.htmlContent?.trim()),
+        digest: summarizeScreenHtml(s.htmlContent, 260),
       }));
       const seenSlugs = new Set(inventory.map((s) => s.slug));
       for (const item of sitemap) {
@@ -506,11 +603,15 @@ aiRoutes.post('/apply-chat', async (c) => {
     db.update(screens).set({ htmlContent: html, updatedAt: nowMs() }).where(eq(screens.id, screen.id)).run();
   }
 
-  // Create any newly requested screens from chat response
+  // Create any newly requested screens from chat response (with fallback to .screens / .pages keys)
+  const candidateNewScreens =
+    Array.isArray(parsed.new_screens) && parsed.new_screens.length > 0
+      ? parsed.new_screens
+      : extractScreenItems(parsed);
   const createdScreens: { id: string; slug: string; title: string; description: string; hasHtml: boolean }[] = [];
   let batchStarted = false;
 
-  if (Array.isArray(parsed.new_screens) && parsed.new_screens.length > 0) {
+  if (candidateNewScreens.length > 0) {
     const existingRows = db
       .select()
       .from(screens)
@@ -520,7 +621,7 @@ aiRoutes.post('/apply-chat', async (c) => {
     const usedSlugs = new Set(existingRows.map((s) => s.slug));
     let nextOrder = existingRows.length;
 
-    for (const rawEntry of parsed.new_screens.slice(0, 12)) {
+    for (const rawEntry of candidateNewScreens.slice(0, 12)) {
       const rawTitle = String(rawEntry?.title || '').trim();
       const rawSlug = String(rawEntry?.slug || '').trim();
       if (!rawTitle && !rawSlug) continue;
@@ -641,6 +742,181 @@ aiRoutes.post('/apply-chat', async (c) => {
     skipped,
     createdScreens: createdScreens.map(({ id, slug, title, hasHtml }) => ({ id, slug, title, hasHtml })),
     batchStarted,
+  });
+});
+
+// POST /api/ai/apply-screen-plan — insert planned multi-screen batch & optionally trigger targeted parallel design
+aiRoutes.post('/apply-screen-plan', async (c) => {
+  const body = await c.req
+    .json<{
+      projectId?: string;
+      jobId?: string;
+      screens?: { slug?: string; title?: string; description?: string }[];
+      sharedLayout?: string;
+      useSeparateLayout?: boolean;
+      summary?: string;
+      referenceScreenIds?: string[];
+      fastMode?: boolean;
+      autoStartBatch?: boolean;
+    }>()
+    .catch(() => null);
+
+  const project = body?.projectId ? requireProject(body.projectId) : null;
+  if (!project) return c.json({ error: 'projectId required' }, 404);
+
+  let rawList: RawPlannedScreen[] = [];
+  let summary = String(body?.summary || '').trim();
+  let sharedLayout = String(body?.sharedLayout || '').trim();
+  let useSeparateLayout = Boolean(body?.useSeparateLayout);
+
+  if (Array.isArray(body?.screens) && body.screens.length > 0) {
+    rawList = extractScreenItems(body.screens);
+  } else {
+    const job = body?.jobId ? getJob(body.jobId) : null;
+    if (!job || job.status !== 'completed' || !job.resultJson) {
+      return c.json({ error: 'Job not completed' }, 400);
+    }
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = extractJson(job.resultJson);
+    } catch {
+      return c.json({ error: 'Invalid AI JSON output' }, 500);
+    }
+    rawList = extractScreenItems(parsed);
+    if (!summary && typeof parsed?.summary === 'string') summary = parsed.summary.trim();
+    if (!sharedLayout) {
+      if (typeof parsed?.shared_layout === 'string') sharedLayout = parsed.shared_layout.trim();
+      else if (typeof parsed?.sharedLayout === 'string') sharedLayout = parsed.sharedLayout.trim();
+    }
+    if (body?.useSeparateLayout === undefined) {
+      useSeparateLayout = Boolean(parsed?.use_separate_layout ?? parsed?.useSeparateLayout);
+    }
+  }
+
+  if (!rawList.length) {
+    return c.json({ error: 'AI tidak menghasilkan daftar screen baru. Coba perjelas prompt Anda.' }, 400);
+  }
+
+  const existingRows = db
+    .select()
+    .from(screens)
+    .where(eq(screens.projectId, project.id))
+    .orderBy(asc(screens.orderIndex))
+    .all();
+  const usedSlugs = new Set(existingRows.map((s) => s.slug));
+  let nextOrder = existingRows.length;
+
+  const createdScreens: { id: string; slug: string; title: string; description: string }[] = [];
+  for (const rawEntry of rawList.slice(0, 10)) {
+    const rawTitle = String(rawEntry?.title || '').trim();
+    const rawSlug = String(rawEntry?.slug || '').trim();
+    if (!rawTitle && !rawSlug) continue;
+
+    const baseSlug =
+      (rawSlug || rawTitle)
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `screen-${nextOrder + 1}`;
+    let uniqueSlug = baseSlug;
+    let suffix = 2;
+    while (usedSlugs.has(uniqueSlug)) {
+      uniqueSlug = `${baseSlug}-${suffix++}`;
+    }
+    usedSlugs.add(uniqueSlug);
+
+    const finalTitle = rawTitle || uniqueSlug;
+    const finalDesc = String(rawEntry?.description || '').trim();
+    const newId = crypto.randomUUID();
+
+    db.insert(screens)
+      .values({
+        id: newId,
+        projectId: project.id,
+        slug: uniqueSlug,
+        title: finalTitle,
+        description: finalDesc || null,
+        orderIndex: nextOrder++,
+        htmlContent: '',
+        createdAt: nowMs(),
+        updatedAt: nowMs(),
+      })
+      .run();
+
+    createdScreens.push({
+      id: newId,
+      slug: uniqueSlug,
+      title: finalTitle,
+      description: finalDesc,
+    });
+  }
+
+  if (!createdScreens.length) {
+    return c.json({ error: 'AI tidak menghasilkan daftar screen baru. Coba perjelas prompt Anda.' }, 400);
+  }
+
+  let sitemap: ScreenPlanItem[] = [];
+  try {
+    sitemap = JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[];
+  } catch {
+    sitemap = [];
+  }
+  const inSitemap = new Set(sitemap.map((s) => s.slug));
+  if (!sitemap.length) {
+    for (const s of existingRows) {
+      if (!inSitemap.has(s.slug)) {
+        sitemap.push({ slug: s.slug, title: s.title, description: s.description || '' });
+        inSitemap.add(s.slug);
+      }
+    }
+  }
+  for (const cs of createdScreens) {
+    if (!inSitemap.has(cs.slug)) {
+      sitemap.push({ slug: cs.slug, title: cs.title, description: cs.description });
+      inSitemap.add(cs.slug);
+    }
+  }
+  db.update(projects)
+    .set({ sitemapJson: JSON.stringify(sitemap), updatedAt: nowMs() })
+    .where(eq(projects.id, project.id))
+    .run();
+
+  const refIds = Array.isArray(body?.referenceScreenIds)
+    ? body.referenceScreenIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  const refSet = new Set(refIds);
+  const designedExisting = existingRows.filter((s) => Boolean(s.htmlContent?.trim()));
+  const refRows = refSet.size
+    ? designedExisting.filter((s) => refSet.has(s.id))
+    : designedExisting;
+  const referenceDigest = (refRows.length ? refRows : designedExisting)
+    .map((s) => `- ${s.title} (/${s.slug}): ${summarizeScreenHtml(s.htmlContent, 360)}`)
+    .join('\n')
+    .slice(0, 1800);
+
+  let batchStarted = false;
+  let batchBusy = false;
+  if (body?.autoStartBatch !== false) {
+    if (getBatch(project.id)?.status === 'running') {
+      batchBusy = true;
+    } else {
+      startBatch(project.id, {
+        fastMode: Boolean(body?.fastMode),
+        targetSlugs: createdScreens.map((s) => s.slug),
+        layoutOverride: useSeparateLayout && sharedLayout ? sharedLayout : undefined,
+        referenceDigest: referenceDigest || undefined,
+      });
+      batchStarted = true;
+    }
+  }
+
+  return c.json({
+    ok: true,
+    summary,
+    sharedLayout,
+    useSeparateLayout,
+    createdScreens,
+    batchStarted,
+    batchBusy,
   });
 });
 

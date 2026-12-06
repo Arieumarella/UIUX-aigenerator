@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { CANVAS_BRIDGE } from '../../canvas/bridgeScript';
 import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
+import { buildFontsHeadTags } from '../../../../shared/fonts';
 import { VIEWPORT_WIDTH } from '../../lib/store';
 import { toast } from '../../lib/toast';
 import type { BridgeToHost, HostToBridge } from '../../../../shared/types';
@@ -125,6 +126,7 @@ export default function PrototypePlayerModal({
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://cdn.tailwindcss.com"></script>
 <script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>
+${buildFontsHeadTags(tokens)}
 <style>
 :root { ${tokensCss} }
 * { box-sizing: border-box; }

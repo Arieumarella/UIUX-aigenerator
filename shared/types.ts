@@ -2,9 +2,10 @@
 export type Platform = 'web' | 'mobile' | 'desktop' | 'responsive';
 export type TargetStack = 'html' | 'react' | 'vue' | 'svelte';
 export type TaskScope = 'generate' | 'patch' | 'autofix' | 'compile';
+export type SkillContextTag = 'always' | 'dashboard' | 'landing' | 'mobile' | 'forms';
 export type UserRole = 'admin' | 'editor' | 'viewer';
 export type JobType =
-  | 'prd_questions' | 'prd_generate' | 'extract_plan' | 'generate_screen'
+  | 'prd_questions' | 'prd_generate' | 'extract_plan' | 'plan_screens' | 'generate_screen'
   | 'generate_state' | 'apply_comments' | 'autofix' | 'compile_code' | 'chat_edit'
   | 'generate_variations' | 'vision_to_ui';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';

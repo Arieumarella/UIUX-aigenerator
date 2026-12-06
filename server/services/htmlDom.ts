@@ -63,6 +63,112 @@ export function extractNavSlugs(html: string): string[] {
 }
 
 /**
+ * Produce a compact semantic summary of a screen's HTML content (headings, section UIDs,
+ * nav targets, table columns, form fields, and action labels) so planning agents know what
+ * the existing screens actually contain without sending raw multi-kilobyte markup.
+ */
+export function summarizeScreenHtml(html: string, maxChars = 700): string {
+  if (!html?.trim()) return '(belum ada desain HTML)';
+  const root = parse(html, { comment: true });
+  const cleanText = (v: string | undefined | null, limit: number) =>
+    String(v || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, limit);
+
+  const headings: string[] = [];
+  const seenHeadings = new Set<string>();
+  for (const el of root.querySelectorAll('h1, h2, h3')) {
+    const t = cleanText(el.text, 60);
+    if (t && !seenHeadings.has(t.toLowerCase())) {
+      seenHeadings.add(t.toLowerCase());
+      headings.push(t);
+      if (headings.length >= 8) break;
+    }
+  }
+
+  const sectionUids: string[] = [];
+  const seenUids = new Set<string>();
+  const addUid = (el: HTMLElement) => {
+    const uid = cleanText(el.getAttribute('data-uid'), 40);
+    if (uid && !seenUids.has(uid)) {
+      seenUids.add(uid);
+      sectionUids.push(uid);
+    }
+  };
+  for (const el of root.querySelectorAll('section[data-uid], main[data-uid], header[data-uid], nav[data-uid], aside[data-uid], form[data-uid], table[data-uid], article[data-uid], footer[data-uid]')) {
+    addUid(el);
+    if (sectionUids.length >= 14) break;
+  }
+  if (sectionUids.length < 14) {
+    for (const el of root.querySelectorAll('[data-uid]')) {
+      addUid(el);
+      if (sectionUids.length >= 14) break;
+    }
+  }
+
+  const navs: string[] = [];
+  const seenNavs = new Set<string>();
+  for (const el of root.querySelectorAll('[data-nav]')) {
+    const n = cleanText(el.getAttribute('data-nav'), 40);
+    if (n && !seenNavs.has(n)) {
+      seenNavs.add(n);
+      navs.push(n);
+      if (navs.length >= 10) break;
+    }
+  }
+
+  const tableCols: string[] = [];
+  const seenCols = new Set<string>();
+  for (const el of root.querySelectorAll('th')) {
+    const t = cleanText(el.text, 30);
+    if (t && !seenCols.has(t.toLowerCase())) {
+      seenCols.add(t.toLowerCase());
+      tableCols.push(t);
+      if (tableCols.length >= 8) break;
+    }
+  }
+
+  const formFields: string[] = [];
+  const seenFields = new Set<string>();
+  for (const el of root.querySelectorAll('label, input, select, textarea')) {
+    const tag = el.tagName.toLowerCase();
+    const raw =
+      tag === 'label'
+        ? el.text
+        : el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('aria-label') || el.getAttribute('type');
+    const t = cleanText(raw, 30);
+    if (t && !seenFields.has(t.toLowerCase())) {
+      seenFields.add(t.toLowerCase());
+      formFields.push(t);
+      if (formFields.length >= 8) break;
+    }
+  }
+
+  const actions: string[] = [];
+  const seenActions = new Set<string>();
+  for (const el of root.querySelectorAll('button, a[data-nav]')) {
+    const t = cleanText(el.text, 30);
+    if (t && !seenActions.has(t.toLowerCase())) {
+      seenActions.add(t.toLowerCase());
+      actions.push(t);
+      if (actions.length >= 6) break;
+    }
+  }
+
+  const parts: string[] = [];
+  if (headings.length) parts.push(`Headings: ${headings.join(', ')}`);
+  if (sectionUids.length) parts.push(`Sections: ${sectionUids.join(', ')}`);
+  if (navs.length) parts.push(`Nav: ${navs.join(', ')}`);
+  if (tableCols.length) parts.push(`Tables: ${tableCols.join(', ')}`);
+  if (formFields.length) parts.push(`Forms: ${formFields.join(', ')}`);
+  if (actions.length) parts.push(`Actions: ${actions.join(', ')}`);
+
+  const summary = parts.join(' | ') || cleanText(root.text, maxChars) || '(markup tanpa teks)';
+  return summary.length > maxChars ? `${summary.slice(0, Math.max(0, maxChars - 1))}…` : summary;
+}
+
+/**
  * Strip dangerous scripts, embedded frames, inline `on*` event handlers, and unsafe
  * `javascript:`/`vbscript:` URIs from AI-generated or user-edited HTML while keeping
  * Tailwind classes, Lucide tags, SVG graphics, and `data-*` attributes intact.

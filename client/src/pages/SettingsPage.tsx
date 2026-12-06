@@ -10,11 +10,12 @@ import {
 } from '../lib/api';
 import { useApp } from '../lib/store';
 import { toast } from '../lib/toast';
+import { SKILL_CONTEXT_TAGS } from '../../../shared/constants';
 import type { UserRole } from '../../../shared/types';
 import {
   ArrowLeft, Check, Loader2, Sun, Moon, Eye, EyeOff, Palette, Cpu, Sparkles, Shield,
   Plus, Trash2, ChevronDown, ChevronUp, Save, Activity, X, Database, Download, Upload,
-  Users, BarChart3, KeyRound,
+  Users, BarChart3, KeyRound, FileCode2,
 } from 'lucide-react';
 
 interface RouterConfig {
@@ -45,6 +46,27 @@ const EMPTY: RouterConfig = {
 };
 
 const SKILL_SCOPES = ['generate', 'patch', 'autofix', 'compile'] as const;
+
+function skillCategoryStyle(category: string, isSystem: number): { label: string; cls: string } {
+  if (category === 'anti-slop') {
+    return { label: 'Anti-Slop', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/25' };
+  }
+  if (category === 'craft') {
+    return { label: 'Craft', cls: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/25' };
+  }
+  if (category === 'specialist') {
+    return { label: 'Specialist', cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/25' };
+  }
+  if (!isSystem) {
+    return { label: 'Custom', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25' };
+  }
+  return { label: 'Core', cls: 'bg-panel-subtle border-line text-fg-subtle' };
+}
+
+function toggleTag(list: string[], tag: string, fallback: string[]): string[] {
+  const next = list.includes(tag) ? list.filter((x) => x !== tag) : [...list, tag];
+  return next.length ? next : fallback;
+}
 
 export default function SettingsPage() {
   const nav = useNavigate();
@@ -91,9 +113,26 @@ export default function SettingsPage() {
 
   // Skills state
   const [expandedSkill, setExpandedSkill] = useState<string | null>(null);
-  const [skillDrafts, setSkillDrafts] = useState<Record<string, { name: string; content: string; taskScopes: string[] }>>({});
+  const [skillDrafts, setSkillDrafts] = useState<
+    Record<string, { name: string; content: string; taskScopes: string[]; contextTags: string[] }>
+  >({});
   const [newSkillOpen, setNewSkillOpen] = useState(false);
-  const [newSkill, setNewSkill] = useState({ name: '', content: '', taskScopes: ['generate'] as string[] });
+  const [newSkill, setNewSkill] = useState({
+    name: '',
+    content: '',
+    taskScopes: ['generate'] as string[],
+    contextTags: ['always'] as string[],
+  });
+  const [importOpen, setImportOpen] = useState(false);
+  const [importMode, setImportMode] = useState<'paste' | 'url'>('paste');
+  const [importForm, setImportForm] = useState({
+    name: '',
+    url: '',
+    markdown: '',
+    taskScopes: ['generate'] as string[],
+    contextTags: ['always'] as string[],
+  });
+  const importFileRef = useRef<HTMLInputElement>(null);
 
   // Users state
   const [newMember, setNewMember] = useState({ username: '', password: '', role: 'editor' as UserRole });
@@ -216,8 +255,13 @@ export default function SettingsPage() {
   });
 
   const updateSkill = useMutation({
-    mutationFn: (p: { id: string; name: string; content: string; taskScopes: string[] }) =>
-      api.put(`/api/skills/${p.id}`, { name: p.name, content: p.content, taskScopes: p.taskScopes }),
+    mutationFn: (p: { id: string; name: string; content: string; taskScopes: string[]; contextTags: string[] }) =>
+      api.put(`/api/skills/${p.id}`, {
+        name: p.name,
+        content: p.content,
+        taskScopes: p.taskScopes,
+        contextTags: p.contextTags,
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['skills'] });
       toast.success('Skill tersimpan');
@@ -229,11 +273,29 @@ export default function SettingsPage() {
     mutationFn: () => api.post('/api/skills', newSkill),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['skills'] });
-      setNewSkill({ name: '', content: '', taskScopes: ['generate'] });
+      setNewSkill({ name: '', content: '', taskScopes: ['generate'], contextTags: ['always'] });
       setNewSkillOpen(false);
       toast.success('Skill kustom ditambahkan');
     },
     onError: (e: Error) => toast.error(e.message),
+  });
+
+  const importSkill = useMutation({
+    mutationFn: () =>
+      api.post<{ ok: boolean; name: string }>('/api/skills/import', {
+        name: importForm.name.trim() || undefined,
+        url: importMode === 'url' ? importForm.url.trim() : undefined,
+        markdown: importMode === 'paste' ? importForm.markdown : undefined,
+        taskScopes: importForm.taskScopes,
+        contextTags: importForm.contextTags,
+      }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['skills'] });
+      setImportForm({ name: '', url: '', markdown: '', taskScopes: ['generate'], contextTags: ['always'] });
+      setImportOpen(false);
+      toast.success(`Skill "${res.name}" berhasil diimpor`);
+    },
+    onError: (e: Error) => toast.error(e.message || 'Gagal mengimpor SKILL.md'),
   });
 
   const deleteSkill = useMutation({
@@ -339,7 +401,12 @@ export default function SettingsPage() {
     }
     setSkillDrafts((d) => ({
       ...d,
-      [s.id]: d[s.id] || { name: s.name, content: s.content, taskScopes: s.taskScopes },
+      [s.id]: d[s.id] || {
+        name: s.name,
+        content: s.content,
+        taskScopes: s.taskScopes,
+        contextTags: s.contextTags?.length ? s.contextTags : ['always'],
+      },
     }));
     setExpandedSkill(s.id);
   };
@@ -656,16 +723,186 @@ export default function SettingsPage() {
               <div className="space-y-4 kf-fade-in">
                 <div className="kf-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <h2 className="font-bold text-base">Design Skills Engine</h2>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="font-bold text-base">Design Skills Engine</h2>
+                      {skills && (
+                        <span className="kf-badge bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[11px]">
+                          {skills.filter((sk) => sk.isEnabled === 1).length} aktif / {skills.length} skill
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-fg-muted mt-0.5">
-                      Instruksi sistem yang otomatis disuntikkan ke prompt AI sesuai scope job.
+                      Instruksi sistem (termasuk paket Anti-Slop) yang otomatis disuntikkan ke prompt AI sesuai scope job.
                     </p>
                   </div>
-                  <button type="button" className="kf-btn-primary shrink-0" onClick={() => setNewSkillOpen((v) => !v)}>
-                    {newSkillOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                    {newSkillOpen ? 'Batal' : 'Skill Kustom'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      className="kf-btn-outline"
+                      onClick={() => {
+                        setImportOpen((v) => !v);
+                        setNewSkillOpen(false);
+                      }}
+                    >
+                      {importOpen ? <X className="w-4 h-4" /> : <FileCode2 className="w-4 h-4" />}
+                      {importOpen ? 'Tutup Import' : 'Import SKILL.md'}
+                    </button>
+                    <button
+                      type="button"
+                      className="kf-btn-primary"
+                      onClick={() => {
+                        setNewSkillOpen((v) => !v);
+                        setImportOpen(false);
+                      }}
+                    >
+                      {newSkillOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                      {newSkillOpen ? 'Batal' : 'Skill Kustom'}
+                    </button>
+                  </div>
                 </div>
+
+                {importOpen && (
+                  <div className="kf-panel p-5 space-y-4 border-primary-400 kf-fade-in">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <h3 className="font-bold text-sm">Import Agent SKILL.md (GitHub / File Lokal)</h3>
+                        <p className="text-[11px] text-fg-muted mt-0.5">
+                          Mendukung file `.md` standar `SKILL.md` (otomatis parsing frontmatter YAML) atau URL GitHub publik.
+                        </p>
+                      </div>
+                      <div className="kf-seg">
+                        <button
+                          type="button"
+                          onClick={() => setImportMode('paste')}
+                          className={`kf-seg-item !text-xs ${importMode === 'paste' ? 'kf-seg-item-active' : ''}`}
+                        >
+                          Upload / Paste .md
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setImportMode('url')}
+                          className={`kf-seg-item !text-xs ${importMode === 'url' ? 'kf-seg-item-active' : ''}`}
+                        >
+                          URL GitHub
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="kf-label">Nama Skill (Opsional — otomatis dari YAML/Heading jika kosong)</label>
+                      <input
+                        className="kf-input text-xs"
+                        value={importForm.name}
+                        onChange={(e) => setImportForm((f) => ({ ...f, name: e.target.value }))}
+                        placeholder="Biarkan kosong untuk deteksi otomatis"
+                      />
+                    </div>
+
+                    {importMode === 'url' ? (
+                      <div>
+                        <label className="kf-label">URL GitHub SKILL.md</label>
+                        <input
+                          className="kf-input font-mono text-xs"
+                          value={importForm.url}
+                          onChange={(e) => setImportForm((f) => ({ ...f, url: e.target.value }))}
+                          placeholder="https://github.com/owner/repo/blob/main/SKILL.md"
+                        />
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <input
+                          ref={importFileRef}
+                          type="file"
+                          accept=".md,.markdown,.txt"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              const txt = await f.text();
+                              setImportForm((prev) => ({ ...prev, markdown: txt }));
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => importFileRef.current?.click()}
+                          className="kf-btn-outline !py-1.5 !text-xs"
+                        >
+                          <Upload className="w-3.5 h-3.5" /> Pilih File SKILL.md Lokal
+                        </button>
+                        <textarea
+                          className="kf-input font-mono text-xs min-h-32"
+                          value={importForm.markdown}
+                          onChange={(e) => setImportForm((f) => ({ ...f, markdown: e.target.value }))}
+                          placeholder="Paste isi SKILL.md di sini..."
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="kf-label">Task Scopes</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SKILL_SCOPES.map((sc) => {
+                            const active = importForm.taskScopes.includes(sc);
+                            return (
+                              <button
+                                key={sc}
+                                type="button"
+                                onClick={() =>
+                                  setImportForm((f) => ({ ...f, taskScopes: toggleTag(f.taskScopes, sc, ['generate']) }))
+                                }
+                                className={`kf-badge border cursor-pointer ${
+                                  active
+                                    ? 'bg-primary-600 text-white border-primary-600'
+                                    : 'bg-panel-subtle text-fg-muted border-line'
+                                }`}
+                              >
+                                {sc}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="kf-label">Auto-Routing Konteks Layar</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SKILL_CONTEXT_TAGS.map((tg) => {
+                            const active = importForm.contextTags.includes(tg);
+                            return (
+                              <button
+                                key={tg}
+                                type="button"
+                                onClick={() =>
+                                  setImportForm((f) => ({ ...f, contextTags: toggleTag(f.contextTags, tg, ['always']) }))
+                                }
+                                className={`kf-badge border cursor-pointer ${
+                                  active ? 'bg-sky-600 text-white border-sky-600' : 'bg-panel-subtle text-fg-muted border-line'
+                                }`}
+                              >
+                                {tg}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="kf-btn-primary"
+                      disabled={
+                        importSkill.isPending ||
+                        (importMode === 'url' ? !importForm.url.trim() : importForm.markdown.trim().length < 20)
+                      }
+                      onClick={() => importSkill.mutate()}
+                    >
+                      {importSkill.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                      Impor ke Design Skills Engine
+                    </button>
+                  </div>
+                )}
 
                 {newSkillOpen && (
                   <div className="kf-panel p-5 space-y-4 border-primary-400 kf-fade-in">
@@ -679,31 +916,58 @@ export default function SettingsPage() {
                         placeholder="Contoh: Bahasa Indonesia Copywriting"
                       />
                     </div>
-                    <div>
-                      <label className="kf-label">Task Scopes</label>
-                      <div className="flex flex-wrap gap-2">
-                        {SKILL_SCOPES.map((sc) => {
-                          const active = newSkill.taskScopes.includes(sc);
-                          return (
-                            <button
-                              key={sc}
-                              type="button"
-                              onClick={() =>
-                                setNewSkill((s) => ({
-                                  ...s,
-                                  taskScopes: active ? s.taskScopes.filter((x) => x !== sc) : [...s.taskScopes, sc],
-                                }))
-                              }
-                              className={`kf-badge border cursor-pointer ${
-                                active
-                                  ? 'bg-primary-600 text-white border-primary-600'
-                                  : 'bg-panel-subtle text-fg-muted border-line'
-                              }`}
-                            >
-                              {sc}
-                            </button>
-                          );
-                        })}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="kf-label">Task Scopes</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SKILL_SCOPES.map((sc) => {
+                            const active = newSkill.taskScopes.includes(sc);
+                            return (
+                              <button
+                                key={sc}
+                                type="button"
+                                onClick={() =>
+                                  setNewSkill((s) => ({
+                                    ...s,
+                                    taskScopes: toggleTag(s.taskScopes, sc, ['generate']),
+                                  }))
+                                }
+                                className={`kf-badge border cursor-pointer ${
+                                  active
+                                    ? 'bg-primary-600 text-white border-primary-600'
+                                    : 'bg-panel-subtle text-fg-muted border-line'
+                                }`}
+                              >
+                                {sc}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="kf-label">Auto-Routing Konteks Layar</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SKILL_CONTEXT_TAGS.map((tg) => {
+                            const active = newSkill.contextTags.includes(tg);
+                            return (
+                              <button
+                                key={tg}
+                                type="button"
+                                onClick={() =>
+                                  setNewSkill((s) => ({
+                                    ...s,
+                                    contextTags: toggleTag(s.contextTags, tg, ['always']),
+                                  }))
+                                }
+                                className={`kf-badge border cursor-pointer ${
+                                  active ? 'bg-sky-600 text-white border-sky-600' : 'bg-panel-subtle text-fg-muted border-line'
+                                }`}
+                              >
+                                {tg}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                     <div>
@@ -735,16 +999,30 @@ export default function SettingsPage() {
                   <div className="space-y-2.5">
                     {skills?.map((s) => {
                       const open = expandedSkill === s.id;
-                      const draft = skillDrafts[s.id] || { name: s.name, content: s.content, taskScopes: s.taskScopes };
+                      const draft = skillDrafts[s.id] || {
+                        name: s.name,
+                        content: s.content,
+                        taskScopes: s.taskScopes,
+                        contextTags: s.contextTags?.length ? s.contextTags : ['always'],
+                      };
+                      const catStyle = skillCategoryStyle(s.category, s.isSystem);
                       return (
                         <div key={s.id} className="kf-panel overflow-hidden">
                           <div className="px-4 py-3.5 flex items-center justify-between gap-3">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-semibold text-sm text-fg">{s.name}</span>
-                                <span className="kf-badge bg-panel-subtle border border-line text-fg-subtle text-[10px]">
-                                  {s.isSystem ? 'Core' : 'Custom'}
-                                </span>
+                                <span className={`kf-badge border text-[10px] ${catStyle.cls}`}>{catStyle.label}</span>
+                                {(s.contextTags || [])
+                                  .filter((t) => t !== 'always')
+                                  .map((t) => (
+                                    <span
+                                      key={t}
+                                      className="kf-badge bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 text-[10px]"
+                                    >
+                                      Auto: {t}
+                                    </span>
+                                  ))}
                                 {s.taskScopes.map((sc) => (
                                   <span
                                     key={sc}
@@ -802,6 +1080,36 @@ export default function SettingsPage() {
                                     setSkillDrafts((d) => ({ ...d, [s.id]: { ...draft, name: e.target.value } }))
                                   }
                                 />
+                              </div>
+                              <div>
+                                <label className="kf-label">Auto-Routing Konteks Layar</label>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {SKILL_CONTEXT_TAGS.map((tg) => {
+                                    const active = draft.contextTags.includes(tg);
+                                    return (
+                                      <button
+                                        key={tg}
+                                        type="button"
+                                        onClick={() =>
+                                          setSkillDrafts((d) => ({
+                                            ...d,
+                                            [s.id]: {
+                                              ...draft,
+                                              contextTags: toggleTag(draft.contextTags, tg, ['always']),
+                                            },
+                                          }))
+                                        }
+                                        className={`kf-badge border cursor-pointer ${
+                                          active
+                                            ? 'bg-sky-600 text-white border-sky-600'
+                                            : 'bg-panel-subtle text-fg-muted border-line'
+                                        }`}
+                                      >
+                                        {tg}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
                               <div>
                                 <label className="kf-label">Isi Instruksi Skill</label>

@@ -3,6 +3,7 @@ import { X, Save, Sparkles, Loader2, Dna, FileText, Palette, Sliders } from 'luc
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type ProjectFull, type SkillRow } from '../../lib/api';
 import { STYLE_PRESETS } from '../../../../shared/constants';
+import { FONT_PAIRINGS, resolveFontPairing } from '../../../../shared/fonts';
 import { toast } from '../../lib/toast';
 
 interface Props {
@@ -294,6 +295,29 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
                 )}
               </div>
 
+              <div>
+                <label className="kf-label">Pasangan Font (Google Fonts — Live di Canvas)</label>
+                <select
+                  className="kf-select text-xs"
+                  value={resolveFontPairing(tokensDraft).id}
+                  onChange={(e) => {
+                    const pair = FONT_PAIRINGS.find((fp) => fp.id === e.target.value) || FONT_PAIRINGS[0];
+                    updateTokens({
+                      ...tokensDraft,
+                      '--font-pair': pair.id,
+                      '--font-heading': pair.heading,
+                      '--font-body': pair.body,
+                    });
+                  }}
+                >
+                  {FONT_PAIRINGS.map((fp) => (
+                    <option key={fp.id} value={fp.id}>
+                      {fp.label} — {fp.vibe}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {TOKEN_FIELDS.map((tf) => {
                   const val = tokensDraft[tf.key] || '';
@@ -342,6 +366,31 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-fg truncate">{s.name}</p>
                         <div className="flex flex-wrap gap-1 mt-1">
+                          {s.category === 'anti-slop' && (
+                            <span className="kf-badge bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 text-[10px]">
+                              Anti-Slop
+                            </span>
+                          )}
+                          {s.category === 'craft' && (
+                            <span className="kf-badge bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/25 text-[10px]">
+                              Craft
+                            </span>
+                          )}
+                          {s.category === 'specialist' && (
+                            <span className="kf-badge bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 text-[10px]">
+                              Specialist
+                            </span>
+                          )}
+                          {(s.contextTags || [])
+                            .filter((t) => t !== 'always')
+                            .map((t) => (
+                              <span
+                                key={t}
+                                className="kf-badge bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 text-[10px]"
+                              >
+                                Auto: {t}
+                              </span>
+                            ))}
                           {s.taskScopes.map((sc) => (
                             <span key={sc} className="kf-badge bg-panel-subtle border border-line text-[10px] text-fg-muted">
                               {sc}

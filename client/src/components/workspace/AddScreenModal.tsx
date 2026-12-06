@@ -9,11 +9,12 @@ interface Props {
   onGenerate: (item: ScreenPlanItem) => void;
   onManual: (slug: string, title: string) => void;
   onOpenVision?: () => void;
+  onOpenMultiGenerate?: () => void;
   onClose: () => void;
   busy: boolean;
 }
 
-export default function AddScreenModal({ sitemap, existing, onGenerate, onManual, onOpenVision, onClose, busy }: Props) {
+export default function AddScreenModal({ sitemap, existing, onGenerate, onManual, onOpenVision, onOpenMultiGenerate, onClose, busy }: Props) {
   const [slug, setSlug] = useState('');
   const [title, setTitle] = useState('');
   const existingSlugs = new Set(existing.map((s) => s.slug));
@@ -52,6 +53,27 @@ export default function AddScreenModal({ sitemap, existing, onGenerate, onManual
             </div>
           ) : (
             <>
+              {onOpenMultiGenerate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenMultiGenerate();
+                  }}
+                  className="w-full rounded-xl border border-primary-300 bg-primary-50/70 hover:bg-primary-100/70 px-3.5 py-2.5 text-left flex items-center justify-between gap-2.5 transition cursor-pointer"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-primary-700 dark:text-primary-400">
+                      Generate Banyak Screen dari Prompt AI
+                    </div>
+                    <div className="text-[11px] text-fg-muted mt-0.5">
+                      Otomatis rancang 3–8 screen sekaligus sesuai prompt & konteks screen yang ada
+                    </div>
+                  </div>
+                  <Sparkles className="w-4 h-4 text-primary-600 shrink-0" />
+                </button>
+              )}
+
               {onOpenVision && (
                 <button
                   type="button"

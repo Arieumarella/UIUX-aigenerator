@@ -1,6 +1,6 @@
 // 7 Core Skills — VERBATIM from PRD section 7. Idempotent seeder (INSERT OR IGNORE).
 export interface DefaultSkill {
-  id: string; name: string; taskScopes: string[]; sortOrder: number; content: string;
+  id: string; name: string; category?: string; taskScopes: string[]; contextTags?: string[]; sortOrder: number; content: string;
 }
 
 export const DEFAULT_SKILLS: DefaultSkill[] = [
@@ -124,5 +124,173 @@ and put hover-driven motion behind \`@media (hover: hover)\`.
 9. A tiny \`filter: blur(2px)\` during a swap masks imperfect crossfades (icon or label changes). Keep it brief (< 200ms) and never on full-screen surfaces.
 10. Do not add animation nobody asked for: no floating cards, no perpetual pulse, no parallax, no scroll-jacking. One deliberate motion per interaction is the ceiling.`,
 
+  },
+  {
+    id: '11-antislop-negative-filter',
+    name: 'Anti-Slop UI & Copy Filter (miqdadbadjuber/anti-slop)',
+    category: 'anti-slop',
+    taskScopes: ['generate', 'patch'],
+    sortOrder: 11,
+    content: `# SKILL: Anti-Slop UI & Copy Filter (miqdadbadjuber/anti-slop)
+Apply a ruthless Purpose Test to strip generic AI visual tropes and synthetic copywriting:
+1. ZERO purposeless visual clichés: ban default blue-to-purple, cyan-to-violet, or purple-to-pink hero gradients, glowing blur orbs behind cards, sparkle/magic-wand logo placeholders, stacked \`backdrop-blur\` glassmorphism on every surface simultaneously, unearned 3-column bento grids, fake macOS terminal windows, random left-border accent stripes on plain text cards, and isolated tinted icon boxes beside every list bullet.
+2. Reject copywriting slop: NEVER use empty AI buzzwords ("unlock", "seamless", "robust", "revolutionary", "game-changing", "cutting-edge", "supercharge"), sweeping clichés ("In today's fast-paced digital landscape..."), theatrical summary slogans, excessive em dashes (—), fake rule-of-three padding, or emoji-prefixed section headings.
+3. Prefer direct active verbs ("Validate email" rather than "Enable seamless email validation") and grounded, domain-accurate labels, dates, prices, and names instead of fabricated vanity testimonials or exaggerated claims.
+4. Every visual decoration MUST pass the Purpose Test: if a gradient, badge, border, or icon does not clarify hierarchy, status, or action, remove it.`,
+  },
+  {
+    id: '12-impeccable-craft-audit',
+    name: 'Impeccable Typography, Color & Anti-Card-Slop (impeccable.style)',
+    category: 'anti-slop',
+    taskScopes: ['generate', 'patch', 'autofix'],
+    sortOrder: 12,
+    content: `# SKILL: Impeccable Typography, Color & Anti-Card-Slop (impeccable.style)
+Distilled from pbakaus/impeccable craft & audit principles:
+1. Typography as poster hierarchy: cap body prose at \`max-w-[65ch]\`–\`max-w-[75ch]\`; cap display headings at \`<= 6rem\` (\`96px\`) with tracking \`>= -0.04em\` (never crush letters together at \`-0.05em+\`); apply \`text-balance\` on headings (\`h1\`–\`h3\`) and \`text-pretty\` on body paragraphs.
+2. Intentional font weight discipline: \`400\` body, \`500\` controls/labels, \`600\` subheadings/titles, \`700\` primary statements & key metrics, \`800+\` sparingly; pair contrasting axes or stick to one cleanly weighted family.
+3. Color contrast & non-washed-out text: enforce WCAG AA (\`>= 4.5:1\` normal text, \`>= 3:1\` large text), INCLUDING input \`placeholder:\` text! Never place neutral gray text directly over colored/tinted banners or cards—use darker/lighter shades anchored to the surface hue. Reserve green/amber/red strictly for real status semantics.
+4. Break the "Card is the Lazy Answer" habit: NEVER wrap every metric, paragraph, or field in identical white bordered rounded cards. Vary visual rhythm using typographic dividers, shared list rows, split columns, borderless whitespace grouping, and deliberate scale contrast.`,
+  },
+  {
+    id: '13-leonxlnx-taste-dials',
+    name: 'Taste Dials: Variance, Motion & Density (Leonxlnx/taste-skill)',
+    category: 'anti-slop',
+    taskScopes: ['generate', 'patch'],
+    sortOrder: 13,
+    content: `# SKILL: Taste Dials — Art Direction Calibration (Leonxlnx/taste-skill)
+Calibrate 3 implicit art-direction dials (1–10) from the project brief & Style Preset before writing HTML (never print dial numbers in UI):
+1. \`DESIGN_VARIANCE\`: for banking/gov/ERP enterprise workflows stay disciplined & structured (2–4, asymmetric clarity where helpful); for SaaS marketing/portfolios/consumer apps use intentional editorial framing, varied column ratios (\`2fr 1fr\`, split hero/focal rail) instead of monotonous 3-equal-card templates (6–8).
+2. \`MOTION_INTENSITY\`: keep admin/data apps crisp & restrained (2–4, fast hover/active CSS states); give interactive consumer screens smooth hover lifts and state transitions (5–6) without gimmicky float/blob loops.
+3. \`VISUAL_DENSITY\`: keep marketing/landing/onboarding generous & scannable (3–5, ample whitespace); use compact tables, aligned badges, tight vertical rhythm, and high data-to-ink ratio for dashboards & backoffice CRUD panels (7–9).
+4. Align aesthetic personality with the brief (Minimalist Product Editorial for SaaS, Crisp Structured Swiss Grid for corporate/admin, Soft Warm Craft for commerce/lifestyle) and run an internal pre-output check for visual contrast, responsive stacking, and completeness.`,
+  },
+  {
+    id: '14-uizze-product-contract',
+    name: 'Uizze Real-Product Contract & Finish Gate (uizze.com)',
+    category: 'anti-slop',
+    taskScopes: ['generate', 'patch', 'autofix'],
+    sortOrder: 14,
+    content: `# SKILL: Uizze Real-Product Contract & Finish Gate (uizze.com)
+Distilled from uizze/uizze product-grounding and anti-ui-slop gate:
+1. Honor the local Design Contract: when Project DNA or Shared Layout Parts exist, strictly extend the established header, sidebar, surface rhythm, button styles, and token system—never invent a conflicting theme mid-project.
+2. Ground screens in real shipped product conventions instead of empty decorative shells: operational tables need realistic search, status filters, sorting indicators, pagination/counts, and row actions; forms need clear labels, inline hints/validation cues, and primary vs cancel actions.
+3. No inert/dead chrome: every clickable-looking tab, breadcrumb, sidebar item, CTA, or row trigger should reflect realistic active state and use \`data-nav="<target-slug>"\` when linking to sibling screens.
+4. Hard Finish Gate before emitting HTML: verify zero horizontal clipping at 390px, zero colliding sticky headers/overlays, undistorted media aspect ratios (\`object-cover\`/\`object-contain\`), accessible focus rings, and readable contrast across interactive states.`,
+  },
+  {
+    id: '15-thinkui-evidence-patterns',
+    name: 'ThinkUI Evidence-Grounded UX Flows (thinkui.xyz)',
+    category: 'anti-slop',
+    taskScopes: ['generate'],
+    sortOrder: 15,
+    content: `# SKILL: ThinkUI Evidence-Grounded UX Flows (thinkui.xyz)
+Model layouts on real product UX evidence rather than generic templates:
+1. Pricing, Trial & Plan Pages: include billing period toggle/comparison, 2–4 clearly differentiated tiers with one explicit recommended tier, concise feature matrix, transparent trial/cancellation clarity, and FAQ/objection handling—no cluttered confetti badges.
+2. Dashboards & Analytics Views: combine 3–5 concise KPI summary blocks (with \`tabular-nums\` values + period comparison deltas like \`+12.4% vs bulan lalu\`), primary time-series or distribution visualization structure (clean SVG/HTML bars with real labels), recent activity/transaction table, and contextual drill-down links (\`data-nav\`).
+3. Settings, CRUD & Backoffice Management: organize multi-section forms cleanly (tabs or left sub-nav), show clear save confirmation bars, isolate destructive actions inside a dedicated Danger Zone section, and include helpful empty states with 1 clear primary CTA when lists/searches start empty.`,
+  },
+  {
+    id: '16-outclass-design-system-fidelity',
+    name: 'Outclass Layered Design System Fidelity (outclass.design)',
+    category: 'anti-slop',
+    taskScopes: ['generate', 'patch'],
+    sortOrder: 16,
+    content: `# SKILL: Outclass Layered Design System Fidelity (outclass.design)
+Maintain Figma-grade Auto-Layout discipline across every generated screen:
+1. Clean top-to-bottom structural hierarchy: Shell (\`data-shared-part="navbar|sidebar"\`) -> Page Header (breadcrumb/title + primary action) -> Focal Module -> Supporting Sections -> Footer (\`data-shared-part="footer"\`), with descriptive \`data-uid\` names on every layer so direct editing, inspect mode, and component saving map 1:1.
+2. Flow layout over fragile positioning: build all page grids and cards with CSS Flex & Grid gap utilities (\`flex\`, \`grid\`, \`gap-*\`, \`min-w-0\`); NEVER use \`position: absolute\` for primary layout columns or overlapping text blocks that break on tablet/mobile.
+3. Cross-screen component consistency: keep navbar height, primary button padding/radius, form input height/border, badge shape, icon stroke size (\`w-4 h-4\` inside buttons, \`w-5 h-5\` in nav), and elevation scale identical across every page in the project.`,
+  },
+  {
+    id: '17-anthropic-aesthetic-direction',
+    name: 'Studio Aesthetic Direction (anthropics/skills)',
+    category: 'craft',
+    taskScopes: ['generate'],
+    contextTags: ['always'],
+    sortOrder: 17,
+    content: `# SKILL: Studio Aesthetic Direction (Anthropic Frontend Design)
+Act as a senior design studio lead before writing a single div:
+1. Establish ONE clear aesthetic point-of-view tailored specifically to this product's domain, audience, and Style Preset — never fall back on generic interchangeable SaaS layouts.
+2. Apply disciplined 60-30-10 color balance: 60% calm canvas/surface neutrals, 30% structural cards/panels/tint contrast, 10% decisive primary accent focused solely on the key action or focal metric.
+3. Create an unmistakable primary focal point in every viewport (dramatic type anchor, interactive focal canvas, or key KPI summary) instead of giving every block identical weight.
+4. Vary composition deliberately across sections and screens (split editorial header, offset summary rail, asymmetric feature showcase) while preserving shared shell navigation integrity.`,
+  },
+  {
+    id: '18-uipro-typography-palette',
+    name: 'Curated Font Pairing & Palette Tokens (UI/UX Pro Max)',
+    category: 'craft',
+    taskScopes: ['generate', 'patch'],
+    contextTags: ['always'],
+    sortOrder: 18,
+    content: `# SKILL: Curated Typography & Palette Harmony (UI/UX Pro Max)
+Use the project's configured typography variables cleanly so pages read like studio craftsmanship:
+1. Apply \`font-heading\` or \`style="font-family: var(--font-heading)"\` to major headings (\`h1\`–\`h3\`, display stats, logo wordmark) and rely on inherited \`var(--font-body)\` for body prose, form controls, and data tables.
+2. Enforce deliberate optical weight contrast: \`font-semibold\`/\`font-bold\` with \`tracking-tight\` on display headings, \`font-medium\` on interactive controls/nav links, crisp \`font-normal\` on prose copy.
+3. Keep numbers scannable with \`tabular-nums\`, and pair neutral text surfaces cleanly with \`var(--color-primary)\`, \`var(--color-surface)\`, \`var(--color-border)\`, and \`var(--color-muted)\` without inventing jarring uncalibrated colors.`,
+  },
+  {
+    id: '19-vercel-web-interface-a11y',
+    name: 'Web Interface & WCAG 2.2 Accessibility (Vercel Guidelines)',
+    category: 'craft',
+    taskScopes: ['generate', 'patch', 'autofix'],
+    contextTags: ['always'],
+    sortOrder: 19,
+    content: `# SKILL: Web Interface & WCAG 2.2 Accessibility (Vercel Guidelines)
+Build interactive HTML interfaces that meet real web engineering & usability standards:
+1. Semantic landmarks: structure pages with proper \`<header>\`, \`<nav>\`, \`<main>\`, \`<aside>\`, and \`<footer>\`; include visible \`focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2\` focus rings on buttons, links, and form fields.
+2. Accessible buttons & icons: icon-only buttons MUST include clear \`aria-label="..."\` attributes; preserve native \`<button type="button">\` for actions and \`<a>\`/\`data-nav\` for screen navigation.
+3. Form ergonomics: always place explicit \`<label>\` text ABOVE inputs (never rely solely on placeholder text as a label), group related inputs with clear inline helper/validation cues, separate Save vs Cancel cleanly, and isolate destructive Delete actions with clear confirmation framing.`,
+  },
+  {
+    id: '20-refactoring-ui-hierarchy',
+    name: 'Refactoring UI: Visual Hierarchy & De-Emphasis',
+    category: 'craft',
+    taskScopes: ['generate', 'patch'],
+    contextTags: ['always'],
+    sortOrder: 20,
+    content: `# SKILL: Refactoring UI — Hierarchy & Visual Refinement
+Apply core Refactoring UI craftsmanship rules:
+1. Build hierarchy by DE-EMPHASIZING secondary elements (subtle muted weight/color for metadata, timestamps, secondary buttons) rather than inflating headings louder and louder.
+2. Avoid "Label: Value" clutter where data formats speak for themselves (e.g., render email addresses, dates, statuses, or \`Rp 249.000\` directly instead of prepending redundant \`Email:\`, \`Status:\` captions on every card).
+3. Ensure legibility over photography/banners by adding a subtle dark bottom/full gradient scrim before rendering white text, use saturated slate/zinc neutrals rather than washed-out gray, and keep inline icon sizes visually balanced alongside text labels.`,
+  },
+  {
+    id: '21-specialist-dataviz-tables',
+    name: 'Specialist: DataViz Charts & Enterprise Tables',
+    category: 'specialist',
+    taskScopes: ['generate', 'patch'],
+    contextTags: ['dashboard'],
+    sortOrder: 21,
+    content: `# SKILL: Data Visualization & Enterprise Operations Tables
+Triggered for dashboards, analytics, admin backoffice, orders, inventory, and CRUD management views:
+1. NEVER render an empty placeholder rectangle labeled "[Chart Here]" or "Chart Placeholder". ALWAYS build clean, responsive **inline \`<svg>\` charts** (smooth area/line sparklines, multi-series bar charts, or clean donut rings) complete with subtle horizontal gridlines, real domain axis labels, concise legend, and clear unit formatting.
+2. Pair 3–5 scannable KPI cards at top (Label + bold \`tabular-nums\` Hero Metric + directional \`+14.2%\` badge + optional mini SVG sparkline).
+3. Operational tables MUST look shipping-ready: toolbar with search input + status/date filter controls + primary Add/Export CTA, crisp header row (\`text-xs uppercase tracking-wider\`), right-aligned numeric columns, consistent 1-word status badges, subtle row hover highlight, clear Edit/Detail/Delete row actions, and pagination summary (\`Menampilkan 1–10 dari 128 data\`).`,
+  },
+  {
+    id: '22-specialist-mobile-hig',
+    name: 'Specialist: Mobile App HIG & Thumb-Zone Ergonomics',
+    category: 'specialist',
+    taskScopes: ['generate', 'patch'],
+    contextTags: ['mobile'],
+    sortOrder: 22,
+    content: `# SKILL: Mobile App HIG & Thumb-Zone Ergonomics
+Triggered for mobile applications and mobile-first screens (\`390px\`):
+1. Native mobile navigation over shrunk desktop bars: use a compact top app bar (\`h-14\`, page title + contextual action/back button) paired with a fixed/sticky **bottom tab bar** (4–5 key destinations linked via \`data-nav\`, crisp icon + 10–11px label) instead of multi-link desktop top navbars or persistent left sidebars.
+2. Ergonomic thumb reach: place key filters as horizontally scrollable pill chips (\`overflow-x-auto no-scrollbar\`), keep primary CTAs comfortable (\`min-h-11 rounded-xl w-full\`) in lower reach zones, and give interactive cards/rows clear generous tap padding (\`44px+\` height).
+3. Form inputs on mobile MUST use \`text-base\` (\`16px\`) to prevent iOS viewport zoom, with ample vertical spacing and zero horizontal page overflow.`,
+  },
+  {
+    id: '23-specialist-landing-conversion',
+    name: 'Specialist: Landing Page & Conversion Architecture',
+    category: 'specialist',
+    taskScopes: ['generate', 'patch'],
+    contextTags: ['landing'],
+    sortOrder: 23,
+    content: `# SKILL: High-Conversion Landing & Funnel Architecture
+Triggered for public landing, marketing, home, pricing, and showcase pages:
+1. 5-Second Above-the-Fold Clarity: write a crisp outcome-focused hero headline (6–12 words matching the exact product domain), 1–2 sentence concrete subheadline stating who it helps and why, ONE unmistakable Primary CTA + optional muted Secondary action, and a clean inline product UI preview mockup or domain visual right below/beside it.
+2. Strategic Trust & Proof Placement: position realistic partner logos, credible domain metrics, or grounded customer quotes immediately after the hero or adjacent to pricing/signup friction.
+3. Structured Narrative Rhythm: alternate dense product proof sections with focused Feature -> Tangible Benefit blocks (avoid monotonous identical 3-card repeats everywhere), concise objection-answering FAQ section, focused closing CTA banner, and a clean multi-column footer linking screens via \`data-nav\`.`,
   },
 ];

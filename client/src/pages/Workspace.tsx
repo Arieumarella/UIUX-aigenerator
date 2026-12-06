@@ -10,7 +10,7 @@ import { useApp, useCanvas } from '../lib/store';
 import { useJobPoll, waitForJob } from '../lib/jobs';
 import CanvasBoard from '../components/CanvasBoard';
 import WorkspaceHeader, { type WorkspaceViewMode } from '../components/workspace/WorkspaceHeader';
-import ScreensSidebar from '../components/workspace/ScreensSidebar';
+import ScreensSidebar, { type MultiGenDraft } from '../components/workspace/ScreensSidebar';
 import InspectorPanel, { type RightTab } from '../components/workspace/InspectorPanel';
 import AddScreenModal from '../components/workspace/AddScreenModal';
 import { toast } from '../lib/toast';
@@ -27,6 +27,17 @@ const PrototypePlayerModal = lazy(() => import('../components/workspace/Prototyp
 const DesignTokensModal = lazy(() => import('../components/workspace/DesignTokensModal'));
 const VisionModal = lazy(() => import('../components/workspace/VisionModal'));
 const StreamingPreviewBoard = lazy(() => import('../components/workspace/StreamingPreviewBoard'));
+
+function parseAiJsonClient(raw: string): unknown {
+  let text = raw.trim();
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) text = fence[1].trim();
+  const start = text.search(/[[{]/);
+  if (start > 0) text = text.slice(start);
+  const last = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
+  if (last !== -1) text = text.slice(0, last + 1);
+  return JSON.parse(text);
+}
 
 export default function Workspace() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -66,6 +77,10 @@ export default function Workspace() {
   const [liveTokens, setLiveTokens] = useState<Record<string, string> | null>(null);
   const [navSlugs, setNavSlugs] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<Record<string, { html: string; label: string }[]>>({});
+  const [multiGenOpen, setMultiGenOpen] = useState(false);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [plannedDraft, setPlannedDraft] = useState<MultiGenDraft | null>(null);
+  const planAbortRef = useRef<AbortController | null>(null);
 
   const { data: project } = useQuery({
     queryKey: ['project', projectId],
@@ -622,6 +637,178 @@ export default function Workspace() {
     toast.info('Proses batch dibatalkan');
   };
 
+  const handleCancelMultiGenPlan = () => {
+    planAbortRef.current?.abort();
+    setPlanBusy(false);
+    toast.info('Perencanaan screen dibatalkan');
+  };
+
+  const handleCommitMultiGenDraft = async (draft: {
+    screens: { slug: string; title: string; description: string }[];
+    sharedLayout: string;
+    useSeparateLayout: boolean;
+    referenceScreenIds: string[];
+    summary: string;
+  }) => {
+    try {
+      const resApply = await api.post<{
+        ok: boolean;
+        summary: string;
+        createdScreens: { id: string; slug: string; title: string }[];
+        batchStarted: boolean;
+        batchBusy: boolean;
+      }>('/api/ai/apply-screen-plan', {
+        projectId,
+        screens: draft.screens,
+        sharedLayout: draft.sharedLayout,
+        useSeparateLayout: draft.useSeparateLayout,
+        summary: draft.summary,
+        referenceScreenIds: draft.referenceScreenIds,
+        fastMode,
+        autoStartBatch: true,
+      });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['screens', projectId] }),
+        qc.invalidateQueries({ queryKey: ['project', projectId] }),
+      ]);
+      await refetchBatch();
+      setPlannedDraft(null);
+      setMultiGenOpen(false);
+      if (!activeScreen && resApply.createdScreens?.[0]?.id) {
+        canvas.setActiveScreen(resApply.createdScreens[0].id);
+      }
+      if (resApply.batchStarted) {
+        toast.success(`${resApply.createdScreens.length} screen ditambahkan & mulai dirancang paralel`);
+      } else if (resApply.batchBusy) {
+        toast.info(`${resApply.createdScreens.length} screen ditambahkan (tunggu batch aktif selesai)`);
+      } else {
+        toast.success(`${resApply.createdScreens.length} screen berhasil ditambahkan`);
+      }
+    } catch (e) {
+      toast.error(`Gagal menambahkan screen: ${(e as Error).message}`);
+    }
+  };
+
+  const handleRunMultiGen = async (opts: {
+    prompt: string;
+    referenceScreenIds: string[];
+    requestedCount?: number;
+    reviewFirst: boolean;
+  }) => {
+    if (!projectId) return;
+    planAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    planAbortRef.current = ctrl;
+    setPlanBusy(true);
+    let startedJobId = '';
+    try {
+      const startRes = await api.post<{ jobId: string }>('/api/ai/start', {
+        jobType: 'plan_screens',
+        projectId,
+        input: {
+          prompt: opts.prompt,
+          referenceScreenIds: opts.referenceScreenIds,
+          requestedCount: opts.requestedCount,
+          fastMode,
+        },
+      });
+      startedJobId = startRes.jobId;
+      const job = await waitForJob(startRes.jobId, { signal: ctrl.signal });
+      if (job.status === 'cancelled') return;
+      if (job.status === 'failed' || !job.resultJson) {
+        throw new Error(job.errorMessage || 'Gagal menyusun daftar screen');
+      }
+
+      if (opts.reviewFirst) {
+        const parsed = parseAiJsonClient(job.resultJson) as Record<string, unknown>;
+        const rawList = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.screens)
+            ? parsed.screens
+            : Array.isArray(parsed?.new_screens)
+              ? parsed.new_screens
+              : Array.isArray(parsed?.pages)
+                ? parsed.pages
+                : [];
+        const items = rawList
+          .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+          .map((entry, idx) => {
+            const title = String(entry.title || entry.slug || `Screen ${idx + 1}`).trim();
+            const slug =
+              String(entry.slug || title)
+                .toLowerCase()
+                .replace(/[^a-z0-9-]+/g, '-')
+                .replace(/^-+|-+$/g, '') || `screen-${idx + 1}`;
+            return {
+              slug,
+              title,
+              description: String(entry.description || '').trim(),
+              selected: true,
+            };
+          });
+        if (!items.length) {
+          throw new Error('AI tidak menghasilkan daftar screen baru. Coba perjelas prompt Anda.');
+        }
+        setPlannedDraft({
+          summary: typeof parsed?.summary === 'string' ? parsed.summary.trim() : '',
+          sharedLayout:
+            typeof parsed?.shared_layout === 'string'
+              ? parsed.shared_layout.trim()
+              : typeof parsed?.sharedLayout === 'string'
+                ? parsed.sharedLayout.trim()
+                : '',
+          useSeparateLayout: Boolean(parsed?.use_separate_layout ?? parsed?.useSeparateLayout),
+          screens: items,
+          referenceScreenIds: opts.referenceScreenIds,
+        });
+        toast.info(`${items.length} rencana screen siap ditinjau`);
+      } else {
+        const resApply = await api.post<{
+          ok: boolean;
+          summary: string;
+          createdScreens: { id: string; slug: string; title: string }[];
+          batchStarted: boolean;
+          batchBusy: boolean;
+        }>('/api/ai/apply-screen-plan', {
+          projectId,
+          jobId: startRes.jobId,
+          referenceScreenIds: opts.referenceScreenIds,
+          fastMode,
+          autoStartBatch: true,
+        });
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ['screens', projectId] }),
+          qc.invalidateQueries({ queryKey: ['project', projectId] }),
+        ]);
+        await refetchBatch();
+        setPlannedDraft(null);
+        setMultiGenOpen(false);
+        if (!activeScreen && resApply.createdScreens?.[0]?.id) {
+          canvas.setActiveScreen(resApply.createdScreens[0].id);
+        }
+        if (resApply.batchStarted) {
+          toast.success(
+            `${resApply.createdScreens.length} screen ditambahkan & mulai dirancang paralel${
+              resApply.summary ? ` — ${resApply.summary}` : ''
+            }`,
+          );
+        } else if (resApply.batchBusy) {
+          toast.info(`${resApply.createdScreens.length} screen ditambahkan (tunggu batch aktif selesai lalu klik Desain Semua)`);
+        } else {
+          toast.success(`${resApply.createdScreens.length} screen berhasil ditambahkan`);
+        }
+      }
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') {
+        if (startedJobId) api.post(`/api/jobs/${startedJobId}/cancel`).catch(() => {});
+        return;
+      }
+      toast.error(`Generate banyak screen gagal: ${(e as Error).message}`);
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
   const applyPatches = useMutation({
     mutationFn: (jobId: string) =>
       api.post<{ applied: string[]; skipped: string[]; syncedScreens?: number }>('/api/ai/apply-patches', {
@@ -795,12 +982,20 @@ export default function Workspace() {
             mobileOpen={mobileScreensOpen}
             buildBusy={batchBusy || fillScreen.isPending}
             extractBusy={extractPlan.isPending}
+            multiGenOpen={multiGenOpen}
+            planBusy={planBusy}
+            plannedDraft={plannedDraft}
             runningSlugs={runningSlugs}
             onCloseMobile={() => setMobileScreensOpen(false)}
             onSelectScreen={(id) => canvas.setActiveScreen(id)}
             onDuplicateScreen={(s) => duplicateScreen.mutate(s)}
             onDeleteScreen={(s) => deleteScreen.mutate(s)}
             onOpenAddModal={() => setAddScreenOpen(true)}
+            onToggleMultiGen={(open) => setMultiGenOpen(open)}
+            onRunMultiGen={handleRunMultiGen}
+            onCommitMultiGenDraft={handleCommitMultiGenDraft}
+            onClearMultiGenDraft={() => setPlannedDraft(null)}
+            onCancelMultiGenPlan={handleCancelMultiGenPlan}
             onGenerateFromSitemap={(item) => generateScreen.mutate(item)}
             onCreateMissingSlug={createMissingSlug}
             onSelectLayerUid={(uid, tag, snippet) => {
@@ -1077,6 +1272,10 @@ export default function Workspace() {
           onGenerate={(item) => generateScreen.mutate(item)}
           onManual={(slug, title) => addManualScreen.mutate({ slug, title })}
           onOpenVision={() => setVisionOpen(true)}
+          onOpenMultiGenerate={() => {
+            setLeftOpen(true);
+            setMultiGenOpen(true);
+          }}
           onClose={() => setAddScreenOpen(false)}
           busy={generateScreen.isPending}
         />

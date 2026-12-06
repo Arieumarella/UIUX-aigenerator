@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { waitForJob } from '../lib/jobs';
 import { useApp } from '../lib/store';
 import { PLATFORMS, STACKS, STYLE_PRESETS } from '../../../shared/constants';
+import { FONT_PAIRINGS } from '../../../shared/fonts';
 import type { StarterTemplate } from '../lib/templates';
 import {
   X, Upload, FileText, ListChecks, Loader2, ArrowRight, ArrowLeft, Check, Sparkles,
@@ -63,6 +64,7 @@ export default function PrdWizard({
   const [prdText, setPrdText] = useState(initialTemplate?.prdMarkdown || '');
   const [brandOpen, setBrandOpen] = useState(!!initialTemplate);
   const [brandColor, setBrandColor] = useState(initialTemplate?.primaryColor || '#4f46e5');
+  const [fontPairId, setFontPairId] = useState(FONT_PAIRINGS[0].id);
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [logoPreview, setLogoPreview] = useState('');
 
@@ -160,7 +162,13 @@ export default function PrdWizard({
     ]);
     try {
       const title = name.trim() || prdText.match(/^#\s+(.+)$/m)?.[1]?.trim().slice(0, 60) || 'Project Baru';
-      const tokensPayload = JSON.stringify({ '--color-primary': brandColor });
+      const fontPair = FONT_PAIRINGS.find((f) => f.id === fontPairId) || FONT_PAIRINGS[0];
+      const tokensPayload = JSON.stringify({
+        '--color-primary': brandColor,
+        '--font-pair': fontPair.id,
+        '--font-heading': fontPair.heading,
+        '--font-body': fontPair.body,
+      });
       const project = await api.post<{ id: string }>('/api/projects', {
         name: title,
         description: idea.slice(0, 300),
@@ -429,6 +437,20 @@ export default function PrdWizard({
                           <ImageIcon className="w-3.5 h-3.5" /> Pilih File Logo
                         </button>
                       )}
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="kf-label">Pasangan Font (Google Fonts)</label>
+                      <select
+                        className="kf-select text-xs"
+                        value={fontPairId}
+                        onChange={(e) => setFontPairId(e.target.value)}
+                      >
+                        {FONT_PAIRINGS.map((fp) => (
+                          <option key={fp.id} value={fp.id}>
+                            {fp.label} — {fp.vibe}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 )}

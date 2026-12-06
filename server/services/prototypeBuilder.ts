@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream';
 import archiver from 'archiver';
 import { extractProjectDesignTokens } from './designTokens.js';
 import { sanitizeAiHtml } from './htmlDom.js';
+import { buildFontsHeadTags } from '../../shared/fonts.js';
 
 interface ProtoProject {
   id: string;
@@ -47,6 +48,7 @@ function buildStandaloneScreenHtml(
   screenTitle: string,
   bodyHtml: string,
   tokensCss: string,
+  fontsHeadTags: string,
 ): string {
   return `<!doctype html>
 <html lang="id">
@@ -57,6 +59,7 @@ function buildStandaloneScreenHtml(
   <script src="https://cdn.tailwindcss.com"></script>
   <script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  ${fontsHeadTags}
   <style>
     :root { ${tokensCss} }
     * { box-sizing: border-box; }
@@ -88,11 +91,13 @@ function buildPlayerHtml(
   project: ProtoProject,
   screens: { slug: string; title: string; html: string }[],
   tokens: Record<string, string>,
+  fontsHeadTags: string,
 ): string {
   const payload = JSON.stringify({
     projectName: project.name,
     platform: project.platform,
     tokens,
+    fontsHeadTags,
     screens,
   }).replace(/</g, '\\u003c');
 
@@ -183,6 +188,7 @@ function buildPlayerHtml(
         '<script src="https://cdn.tailwindcss.com"><\\/script>' +
         '<script>try{tailwind.config={darkMode:"class"};}catch(e){}<\\/script>' +
         '<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"><\\/script>' +
+        (data.fontsHeadTags || '') +
         '<style>:root{' + vars + '}*{box-sizing:border-box}html,body{margin:0;padding:0;min-height:100%}[data-nav]{cursor:pointer}</style></head>' +
         '<body class="' + (dark ? 'dark bg-zinc-950 text-zinc-100' : 'bg-white text-slate-900') + '">' + html +
         '<script>(function(){' +
@@ -293,6 +299,7 @@ export async function buildPrototypeZip(
     .join(' ');
 
   const tokensExport = extractProjectDesignTokens(project, screenRows);
+  const fontsHeadTags = buildFontsHeadTags(tokens);
 
   const playerScreens = screenRows.map((s) => ({
     slug: s.slug,
@@ -300,7 +307,7 @@ export async function buildPrototypeZip(
     html: rewriteAssets(sanitizeAiHtml(s.htmlContent || ''), project.id, assetRows, './assets/'),
   }));
 
-  const playerHtml = buildPlayerHtml(project, playerScreens, tokens);
+  const playerHtml = buildPlayerHtml(project, playerScreens, tokens, fontsHeadTags);
 
   const chunks: Buffer[] = [];
   const stream = new PassThrough();
@@ -323,7 +330,7 @@ export async function buildPrototypeZip(
     if (usedSlugs.has(fileSlug)) fileSlug = `${fileSlug}-${s.id.slice(0, 4)}`;
     usedSlugs.add(fileSlug);
     const screenBody = rewriteAssets(sanitizeAiHtml(s.htmlContent || ''), project.id, assetRows, '../assets/');
-    archive.append(buildStandaloneScreenHtml(project.name, s.title, screenBody, tokensCss), {
+    archive.append(buildStandaloneScreenHtml(project.name, s.title, screenBody, tokensCss, fontsHeadTags), {
       name: `screens/${fileSlug}.html`,
     });
   }

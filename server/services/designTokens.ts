@@ -1,4 +1,5 @@
 import type { ScreenPlanItem } from '../../shared/types.js';
+import { resolveFontPairing } from '../../shared/fonts.js';
 
 export interface TokenSwatch {
   name: string;
@@ -102,7 +103,7 @@ export function extractProjectDesignTokens(
       const name = safeSlug(k.replace(/^--radius-?/, '') || 'md');
       radii.push({ name, value: v });
       seenRadii.add(v);
-    } else if (k.includes('font')) {
+    } else if (k.includes('font') && k !== '--font-pair') {
       fontSet.add(v);
     }
   }
@@ -149,7 +150,10 @@ export function extractProjectDesignTokens(
     radii.push({ name, value: val });
   }
 
-  const fonts = fontSet.size ? [...fontSet] : ['Inter, system-ui, sans-serif'];
+  const pair = resolveFontPairing(mergedTokens);
+  const headingFont = mergedTokens['--font-heading'] || pair.heading;
+  const bodyFont = mergedTokens['--font-body'] || pair.body;
+  const fonts = fontSet.size ? [...new Set([headingFont, bodyFont, ...fontSet])] : [headingFont, bodyFont];
 
   // 1. Standard CSS Variables (tokens.css)
   const cssLines: string[] = [
@@ -162,9 +166,9 @@ export function extractProjectDesignTokens(
   for (const r of radii) {
     cssLines.push(`  --radius-${r.name}: ${r.value};`);
   }
-  fonts.forEach((f, idx) => {
-    cssLines.push(`  --font-${idx === 0 ? 'sans' : `alt-${idx}`}: ${f};`);
-  });
+  cssLines.push(`  --font-heading: ${headingFont};`);
+  cssLines.push(`  --font-body: ${bodyFont};`);
+  cssLines.push(`  --font-sans: ${bodyFont};`);
   cssLines.push('}');
   const css = `${cssLines.join('\n')}\n`;
 
@@ -181,9 +185,8 @@ export function extractProjectDesignTokens(
   for (const r of radii) {
     v4Lines.push(`  --radius-${r.name}: ${r.value};`);
   }
-  if (fonts[0]) {
-    v4Lines.push(`  --font-sans: ${fonts[0]};`);
-  }
+  v4Lines.push(`  --font-heading: ${headingFont};`);
+  v4Lines.push(`  --font-sans: ${bodyFont};`);
   v4Lines.push('}');
   const tailwindV4 = `${v4Lines.join('\n')}\n`;
 
@@ -198,7 +201,8 @@ export function extractProjectDesignTokens(
         colors: v3Colors,
         borderRadius: v3Radii,
         fontFamily: {
-          sans: fonts[0].split(',').map((s) => s.trim()),
+          heading: headingFont.split(',').map((s) => s.trim()),
+          sans: bodyFont.split(',').map((s) => s.trim()),
         },
       },
     },
@@ -227,9 +231,8 @@ export function extractProjectDesignTokens(
   for (const r of radii) {
     w3cObj.dimension[`radius-${r.name}`] = { $value: r.value, $type: 'dimension' };
   }
-  fonts.forEach((f, idx) => {
-    w3cObj.fontFamily[idx === 0 ? 'sans' : `font-${idx + 1}`] = { $value: f, $type: 'fontFamily' };
-  });
+  w3cObj.fontFamily.heading = { $value: headingFont, $type: 'fontFamily' };
+  w3cObj.fontFamily.sans = { $value: bodyFont, $type: 'fontFamily' };
   const w3cJson = `${JSON.stringify(w3cObj, null, 2)}\n`;
 
   return {

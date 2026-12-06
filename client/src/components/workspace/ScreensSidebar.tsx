@@ -14,6 +14,21 @@ interface LayerNode {
   snippet: string;
 }
 
+export interface MultiGenDraftScreen {
+  slug: string;
+  title: string;
+  description: string;
+  selected: boolean;
+}
+
+export interface MultiGenDraft {
+  summary: string;
+  sharedLayout: string;
+  useSeparateLayout: boolean;
+  screens: MultiGenDraftScreen[];
+  referenceScreenIds: string[];
+}
+
 interface Props {
   screens: ScreenRow[];
   sitemap: ScreenPlanItem[];
@@ -24,12 +39,31 @@ interface Props {
   mobileOpen: boolean;
   buildBusy: boolean;
   extractBusy: boolean;
+  multiGenOpen: boolean;
+  planBusy: boolean;
+  plannedDraft: MultiGenDraft | null;
   runningSlugs?: Set<string>;
   onCloseMobile: () => void;
   onSelectScreen: (id: string) => void;
   onDuplicateScreen: (s: ScreenRow) => void;
   onDeleteScreen: (s: ScreenRow) => void;
   onOpenAddModal: () => void;
+  onToggleMultiGen: (open: boolean) => void;
+  onRunMultiGen: (opts: {
+    prompt: string;
+    referenceScreenIds: string[];
+    requestedCount?: number;
+    reviewFirst: boolean;
+  }) => void;
+  onCommitMultiGenDraft: (draft: {
+    screens: { slug: string; title: string; description: string }[];
+    sharedLayout: string;
+    useSeparateLayout: boolean;
+    referenceScreenIds: string[];
+    summary: string;
+  }) => void;
+  onClearMultiGenDraft: () => void;
+  onCancelMultiGenPlan: () => void;
   onGenerateFromSitemap: (item: ScreenPlanItem) => void;
   onCreateMissingSlug: (slug: string) => void;
   onSelectLayerUid: (uid: string, tag: string, snippet: string) => void;
@@ -48,12 +82,20 @@ export default function ScreensSidebar({
   mobileOpen,
   buildBusy,
   extractBusy,
+  multiGenOpen,
+  planBusy,
+  plannedDraft,
   runningSlugs,
   onCloseMobile,
   onSelectScreen,
   onDuplicateScreen,
   onDeleteScreen,
   onOpenAddModal,
+  onToggleMultiGen,
+  onRunMultiGen,
+  onCommitMultiGenDraft,
+  onClearMultiGenDraft,
+  onCancelMultiGenPlan,
   onGenerateFromSitemap,
   onCreateMissingSlug,
   onSelectLayerUid,
@@ -64,6 +106,35 @@ export default function ScreensSidebar({
   const [view, setView] = useState<'screens' | 'layers'>('screens');
   const [search, setSearch] = useState('');
   const [layers, setLayers] = useState<LayerNode[]>([]);
+  const [multiPrompt, setMultiPrompt] = useState('');
+  const [requestedCount, setRequestedCount] = useState<string>('auto');
+  const [reviewFirst, setReviewFirst] = useState(false);
+  const [showRefPicker, setShowRefPicker] = useState(false);
+  const [selectedRefIds, setSelectedRefIds] = useState<string[]>([]);
+  const [draftItems, setDraftItems] = useState<MultiGenDraftScreen[]>([]);
+
+  const screenIdsKey = useMemo(
+    () => screens.map((s) => `${s.id}:${s.htmlContent?.trim() ? 1 : 0}`).join('|'),
+    [screens],
+  );
+
+  useEffect(() => {
+    const validIds = new Set(screens.map((s) => s.id));
+    setSelectedRefIds((prev) => {
+      const kept = prev.filter((id) => validIds.has(id));
+      if (kept.length) return kept;
+      const designed = screens.filter((s) => Boolean(s.htmlContent?.trim())).map((s) => s.id);
+      return designed.length ? designed : screens.map((s) => s.id);
+    });
+  }, [screenIdsKey, screens]);
+
+  useEffect(() => {
+    if (plannedDraft) {
+      setDraftItems(plannedDraft.screens.map((s) => ({ ...s })));
+    } else {
+      setDraftItems([]);
+    }
+  }, [plannedDraft]);
 
   const scanLayers = () => {
     try {
@@ -135,9 +206,19 @@ export default function ScreensSidebar({
 
         <div className="flex items-center gap-0.5 shrink-0">
           {view === 'screens' && canEdit ? (
-            <button type="button" className="kf-btn-ghost !p-1.5" title="Tambah screen" onClick={onOpenAddModal}>
-              <Plus className="w-4 h-4" />
-            </button>
+            <>
+              <button
+                type="button"
+                className={`kf-btn-ghost !p-1.5 ${multiGenOpen ? 'text-primary-600 bg-primary-500/10' : ''}`}
+                title="AI Generate Banyak Screen"
+                onClick={() => onToggleMultiGen(!multiGenOpen)}
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+              <button type="button" className="kf-btn-ghost !p-1.5" title="Tambah screen" onClick={onOpenAddModal}>
+                <Plus className="w-4 h-4" />
+              </button>
+            </>
           ) : view === 'layers' ? (
             <button type="button" className="kf-btn-ghost !p-1.5" title="Refresh layer DOM" onClick={scanLayers}>
               <RefreshCw className="w-3.5 h-3.5" />
@@ -324,6 +405,256 @@ export default function ScreensSidebar({
               </div>
             )}
           </div>
+
+          {canEdit && multiGenOpen && (
+            <div className="border-t border-primary-300/70 bg-primary-50/40 dark:bg-primary-950/20 max-h-[58%] overflow-y-auto shrink-0 p-2.5 space-y-2.5 kf-fade-in">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-primary-600 shrink-0" />
+                  <span className="text-xs font-bold text-fg truncate">AI Generate Banyak Screen</span>
+                </div>
+                <button
+                  type="button"
+                  className="kf-btn-ghost !p-1"
+                  title="Tutup panel AI Generate"
+                  onClick={() => onToggleMultiGen(false)}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {plannedDraft ? (
+                <div className="space-y-2">
+                  {plannedDraft.summary && (
+                    <p className="text-[11px] text-fg-muted leading-snug bg-panel rounded-lg border border-line p-2">
+                      {plannedDraft.summary}
+                    </p>
+                  )}
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                    {draftItems.map((item, idx) => (
+                      <div
+                        key={`${item.slug}-${idx}`}
+                        className={`rounded-lg border p-2 transition space-y-1 ${
+                          item.selected ? 'border-primary-300 bg-panel' : 'border-line bg-panel-subtle/40 opacity-60'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            className="accent-primary-600 shrink-0 cursor-pointer"
+                            checked={item.selected}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setDraftItems((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, selected: checked } : it)),
+                              );
+                            }}
+                          />
+                          <input
+                            className="kf-input !py-0.5 !px-1.5 text-xs font-semibold flex-1 min-w-0"
+                            value={item.title}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDraftItems((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, title: val } : it)),
+                              );
+                            }}
+                          />
+                        </div>
+                        <div className="text-[10px] font-mono text-fg-subtle truncate pl-5">/{item.slug}</div>
+                        {item.description && (
+                          <p className="text-[10px] text-fg-muted line-clamp-2 pl-5 leading-snug">{item.description}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      className="kf-btn-primary flex-1 !py-1.5 !text-xs"
+                      disabled={planBusy || buildBusy || draftItems.filter((d) => d.selected).length === 0}
+                      onClick={() => {
+                        const selected = draftItems
+                          .filter((d) => d.selected)
+                          .map(({ slug, title, description }) => ({ slug, title: title.trim() || slug, description }));
+                        if (!selected.length) return;
+                        onCommitMultiGenDraft({
+                          screens: selected,
+                          sharedLayout: plannedDraft.sharedLayout,
+                          useSeparateLayout: plannedDraft.useSeparateLayout,
+                          referenceScreenIds: plannedDraft.referenceScreenIds,
+                          summary: plannedDraft.summary,
+                        });
+                      }}
+                    >
+                      <Wand2 className="w-3.5 h-3.5" /> Desain {draftItems.filter((d) => d.selected).length} Screen
+                    </button>
+                    <button
+                      type="button"
+                      className="kf-btn-outline !py-1.5 !px-2.5 !text-xs shrink-0"
+                      disabled={planBusy}
+                      onClick={onClearMultiGenDraft}
+                    >
+                      Ulangi
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <textarea
+                    rows={3}
+                    className="kf-input !text-xs !py-1.5 leading-snug resize-y min-h-[68px]"
+                    value={multiPrompt}
+                    onChange={(e) => setMultiPrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && multiPrompt.trim() && !planBusy && !buildBusy) {
+                        e.preventDefault();
+                        onRunMultiGen({
+                          prompt: multiPrompt.trim(),
+                          referenceScreenIds: selectedRefIds,
+                          requestedCount: requestedCount === 'auto' ? undefined : Number(requestedCount),
+                          reviewFirst,
+                        });
+                      }
+                    }}
+                    placeholder="Contoh: Buatkan beberapa halaman dashboard admin untuk manajemen konten halaman depan…"
+                    disabled={planBusy}
+                  />
+
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      {
+                        label: 'Admin CRUD Konten',
+                        text: 'Buatkan beberapa halaman dashboard admin untuk manajemen konten, statistik, dan pengaturan data yang tampil di halaman depan.',
+                      },
+                      {
+                        label: 'Alur Auth & Profil',
+                        text: 'Buatkan alur halaman autentikasi lengkap (daftar, verifikasi, lupa password) dan halaman pengaturan profil akun pengguna.',
+                      },
+                      {
+                        label: 'Detail & Form',
+                        text: 'Buatkan halaman detail item dan form tambah/edit data yang terhubung langsung dengan screen yang sudah ada.',
+                      },
+                    ].map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        disabled={planBusy}
+                        onClick={() => setMultiPrompt(chip.text)}
+                        className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-panel border border-line hover:border-primary-400 text-fg-muted hover:text-fg transition cursor-pointer"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {screens.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={planBusy}
+                        onClick={() => setShowRefPicker((v) => !v)}
+                        className="flex-1 min-w-0 truncate text-left px-2 py-1 rounded-lg border border-line bg-panel text-[11px] font-medium text-fg-muted hover:text-fg hover:border-primary-400 transition cursor-pointer"
+                        title="Pilih screen yang dijadikan acuan konteks"
+                      >
+                        {selectedRefIds.length === screens.length
+                          ? `Ref: Semua (${screens.length})`
+                          : `Ref: ${selectedRefIds.length}/${screens.length} screen`}
+                      </button>
+                    )}
+                    <select
+                      className="kf-input !w-auto !py-1 !px-2 text-[11px] shrink-0"
+                      value={requestedCount}
+                      disabled={planBusy}
+                      onChange={(e) => setRequestedCount(e.target.value)}
+                      title="Jumlah target screen"
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="3">3 screen</option>
+                      <option value="5">5 screen</option>
+                      <option value="7">7 screen</option>
+                    </select>
+                  </div>
+
+                  {showRefPicker && screens.length > 0 && (
+                    <div className="max-h-24 overflow-y-auto rounded-lg border border-line bg-panel p-1.5 space-y-1">
+                      {screens.map((s) => {
+                        const checked = selectedRefIds.includes(s.id);
+                        return (
+                          <label key={s.id} className="flex items-center gap-1.5 text-[11px] text-fg cursor-pointer">
+                            <input
+                              type="checkbox"
+                              className="accent-primary-600 shrink-0"
+                              checked={checked}
+                              onChange={(e) => {
+                                const on = e.target.checked;
+                                setSelectedRefIds((prev) =>
+                                  on ? [...prev, s.id] : prev.filter((id) => id !== s.id),
+                                );
+                              }}
+                            />
+                            <span className="truncate flex-1">{s.title}</span>
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${s.htmlContent?.trim() ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-1.5 text-[11px] text-fg-muted cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      className="accent-primary-600"
+                      checked={reviewFirst}
+                      disabled={planBusy}
+                      onChange={(e) => setReviewFirst(e.target.checked)}
+                    />
+                    <span>Tinjau daftar dulu</span>
+                  </label>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      className="kf-btn-primary flex-1 !py-1.5 !text-xs"
+                      disabled={planBusy || buildBusy || !multiPrompt.trim()}
+                      onClick={() =>
+                        onRunMultiGen({
+                          prompt: multiPrompt.trim(),
+                          referenceScreenIds: selectedRefIds,
+                          requestedCount: requestedCount === 'auto' ? undefined : Number(requestedCount),
+                          reviewFirst,
+                        })
+                      }
+                    >
+                      {planBusy ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Merencanakan…
+                        </>
+                      ) : buildBusy ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Batch berjalan…
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />{' '}
+                          {reviewFirst ? 'Susun Daftar Screen' : 'Generate Otomatis'}
+                        </>
+                      )}
+                    </button>
+                    {planBusy && (
+                      <button
+                        type="button"
+                        className="kf-btn-outline !py-1.5 !px-2.5 !text-xs shrink-0"
+                        onClick={onCancelMultiGenPlan}
+                      >
+                        Batal
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </>
       ) : (
         <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
@@ -360,6 +691,16 @@ export default function ScreensSidebar({
       {/* Bottom Sticky Actions */}
       {canEdit && (
         <div className="p-3 border-t border-line space-y-2 shrink-0 bg-panel-subtle/30">
+          <button
+            type="button"
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-primary-300 bg-primary-50/70 hover:bg-primary-100/70 text-primary-700 dark:text-primary-300 transition cursor-pointer"
+            onClick={() => {
+              setView('screens');
+              onToggleMultiGen(!multiGenOpen);
+            }}
+          >
+            <Sparkles className="w-3.5 h-3.5" /> AI Generate Banyak Screen
+          </button>
           <button type="button" className="kf-btn-outline w-full !py-2 !text-xs" onClick={onOpenAddModal}>
             <Plus className="w-3.5 h-3.5" /> Tambah Screen
           </button>

@@ -460,7 +460,12 @@ function CommentsTab({
 }
 
 // ---------------- AI Tab ----------------
-const CHAT_SUGGESTIONS = ['Tambah halaman admin/backend', 'Tambah section FAQ', 'Perbaiki spacing & kontras'];
+const CHAT_SUGGESTIONS = [
+  'Tambah halaman admin/backend',
+  'Audit & polish anti-slop',
+  'Tambah section FAQ',
+  'Perbaiki spacing & kontras',
+];
 
 function AiTab({
   project,

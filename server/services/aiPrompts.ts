@@ -65,6 +65,59 @@ Return STRICT JSON only:
 {"screens":[{"slug":"kebab-case-id","title":"Display Title","description":"detailed UI description","priority":1}],"shared_layout":"description of navbar/sidebar/footer shared across screens"}`;
 }
 
+export function PLAN_ADDITIONAL_SCREENS_PROMPT(params: {
+  projectName: string;
+  projectDescription: string;
+  platform: string;
+  targetStack: string;
+  stylePreset: string;
+  prdExcerpt: string;
+  existingScreens: { slug: string; title: string; description: string; digest: string; isReference: boolean }[];
+  userPrompt: string;
+  requestedCount?: number;
+}): string {
+  const existingBlock = params.existingScreens.length
+    ? params.existingScreens
+        .map(
+          (s) =>
+            `- [${s.isReference ? 'PRIMARY REFERENCE' : 'EXISTING'}] slug: "${s.slug}" | title: "${s.title}"${
+              s.description ? ` | desc: ${s.description.slice(0, 160)}` : ''
+            }\n  Content: ${s.digest}`,
+        )
+        .join('\n')
+    : '(no existing screens yet)';
+
+  const targetCountLine =
+    params.requestedCount && params.requestedCount >= 1 && params.requestedCount <= 10
+      ? `Generate EXACTLY ${params.requestedCount} new cohesive screens.`
+      : 'Choose the optimal 3 to 8 new cohesive screens covering every module/entity implied by USER REQUEST and the PRIMARY REFERENCE screens.';
+
+  return `You are planning MULTIPLE brand-new screens to expand an existing UI/UX prototype project.
+
+PROJECT: ${params.projectName}${params.projectDescription ? ` — ${params.projectDescription}` : ''}
+PLATFORM: ${params.platform} | TARGET STACK: ${params.targetStack} | STYLE PRESET: ${params.stylePreset}
+${params.prdExcerpt.trim() ? `\nPRD EXCERPT:\n${params.prdExcerpt.slice(0, 3000)}\n` : ''}
+EXISTING SCREENS IN PROJECT (DO NOT DUPLICATE THESE SLUGS):
+${existingBlock}
+
+USER REQUEST:
+${params.userPrompt}
+
+TARGET COUNT:
+${targetCountLine}
+
+Rules:
+1. ALWAYS return at least 1 (maximum 10) brand-new screens in "screens".
+2. NEVER reuse any existing slug listed above. If an existing screen (such as "dashboard-admin") currently only contains a login form or different functionality, invent fresh descriptive slugs (e.g. "admin-overview", "admin-kelola-beranda", "admin-kelola-berita", etc.).
+3. Carefully inspect the headings, section data-uids, tables, forms, and nav links of the [PRIMARY REFERENCE] screens and design CRUD tables, management forms, KPI cards, filters, and realistic domain copy that directly manage or extend that exact content.
+4. Each screen's "description" MUST be 2-4 detailed sentences specifying layout structure, specific UI blocks/columns/fields/modals, realistic domain data, and data-nav links connecting the new screens to each other and back to relevant existing screens.
+5. Set "use_separate_layout": true when this batch forms a distinct app shell (for example, an Admin Dashboard / Backoffice with its own left sidebar + topbar, or a standalone Auth flow) separate from the existing public site navbar/footer; set "use_separate_layout": false if these screens share the existing public site layout. Always describe the exact shared navigation shell in "shared_layout" including all new slugs for data-nav links.
+6. Write "summary" (1-2 concise sentences) in the same language as USER REQUEST.
+
+Return STRICT JSON only:
+{"summary":"...","use_separate_layout":true,"shared_layout":"detailed shared layout & sidebar/navbar links across this group","screens":[{"slug":"unique-kebab-case","title":"Display Title","description":"2-4 detailed sentences"}]}`;
+}
+
 export function GENERATE_SCREEN_PROMPT(
   name: string,
   description: string,
@@ -159,7 +212,7 @@ export function CHAT_EDIT_PROMPT(
   title: string,
   slug: string,
   html: string,
-  existingScreens: (ScreenPlanItem & { hasHtml?: boolean })[],
+  existingScreens: (ScreenPlanItem & { hasHtml?: boolean; digest?: string })[],
   history: { role: string; content: string }[],
   instruction: string,
   manifest = '',
@@ -170,7 +223,7 @@ export function CHAT_EDIT_PROMPT(
           (s) =>
             `- ${s.slug}: "${s.title}" [${s.hasHtml ? 'designed' : 'planned'}]${
               s.description ? ` — ${s.description.slice(0, 140)}` : ''
-            }`,
+            }${s.digest ? ` | Content: ${s.digest}` : ''}`,
         )
         .join('\n')
     : `(single screen: ${slug})`;

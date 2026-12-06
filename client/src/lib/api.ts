@@ -106,6 +106,7 @@ export interface SkillRow {
   name: string;
   category: string;
   taskScopes: string[];
+  contextTags: string[];
   content: string;
   isEnabled: number;
   isSystem: number;

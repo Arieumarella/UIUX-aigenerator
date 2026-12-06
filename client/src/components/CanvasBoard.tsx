@@ -5,6 +5,7 @@ import {
 import { useCanvas, VIEWPORT_WIDTH, type CanvasMode } from '../lib/store';
 import { CANVAS_BRIDGE } from '../canvas/bridgeScript';
 import { sanitizePreviewHtml } from '../lib/sanitizeHtml';
+import { buildFontsHeadTags } from '../../../shared/fonts';
 import type { HostToBridge, BridgeToHost } from '../../../shared/types';
 
 interface Props {
@@ -67,6 +68,7 @@ export default function CanvasBoard({
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://cdn.tailwindcss.com"></script>
 <script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>
+${buildFontsHeadTags(tokens)}
 <style>
 :root { ${tokensCss} --kf-tap-hl: 4f46e5; }
 * { box-sizing: border-box; }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Sparkles, X } from 'lucide-react';
 import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
 import { VIEWPORT_WIDTH } from '../../lib/store';
+import { buildFontsHeadTags } from '../../../../shared/fonts';
 
 interface Props {
   screenTitle: string;
@@ -77,6 +78,7 @@ export default function StreamingPreviewBoard({
 <script src="https://cdn.tailwindcss.com"></script>
 <script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+${buildFontsHeadTags(tokens)}
 <style>
 :root { ${tokensCss} }
 * { box-sizing: border-box; }

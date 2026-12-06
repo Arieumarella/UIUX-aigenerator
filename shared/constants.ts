@@ -43,3 +43,5 @@ export const SESSION_COOKIE = 'kf_session';
 export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 
 export const JOB_MODEL_ROLES = ['architectModel', 'designerModel', 'patcherModel', 'compilerModel', 'fallbackModel'] as const;
+
+export const SKILL_CONTEXT_TAGS = ['always', 'dashboard', 'landing', 'mobile', 'forms'] as const;

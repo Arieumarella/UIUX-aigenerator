@@ -25,8 +25,8 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS skills (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
-  task_scopes_json TEXT NOT NULL, content TEXT NOT NULL,
-  is_enabled INTEGER NOT NULL DEFAULT 1, is_system INTEGER NOT NULL DEFAULT 1,
+  task_scopes_json TEXT NOT NULL, context_tags_json TEXT NOT NULL DEFAULT '["always"]',
+  content TEXT NOT NULL, is_enabled INTEGER NOT NULL DEFAULT 1, is_system INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, platform TEXT NOT NULL,
@@ -90,6 +90,10 @@ CREATE INDEX IF NOT EXISTS idx_components_created ON components(created_at);
 const projectCols = sqlite.prepare('PRAGMA table_info(projects)').all() as { name: string }[];
 if (!projectCols.some((c) => c.name === 'shared_layout')) {
   sqlite.exec("ALTER TABLE projects ADD COLUMN shared_layout TEXT NOT NULL DEFAULT ''");
+}
+const skillCols = sqlite.prepare('PRAGMA table_info(skills)').all() as { name: string }[];
+if (!skillCols.some((c) => c.name === 'context_tags_json')) {
+  sqlite.exec(`ALTER TABLE skills ADD COLUMN context_tags_json TEXT NOT NULL DEFAULT '["always"]'`);
 }
 
 export const db = drizzle(sqlite, { schema });

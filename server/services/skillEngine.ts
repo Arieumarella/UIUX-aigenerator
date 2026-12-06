@@ -18,6 +18,7 @@ export function pickModelForJob(
     case 'prd_questions':
     case 'prd_generate':
     case 'extract_plan':
+    case 'plan_screens':
       return cfg.architectModel;
     case 'generate_screen':
     case 'generate_state':
@@ -50,42 +51,143 @@ export function pickModelForRole(
   return map[role] || cfg.designerModel;
 }
 
+export interface ScreenContextHint {
+  platform?: string;
+  slug?: string;
+  title?: string;
+  description?: string;
+  instruction?: string;
+}
+
+export function detectScreenContexts(hint: ScreenContextHint): Set<string> {
+  const ctx = new Set<string>(['always']);
+  const text = `${hint.slug || ''} ${hint.title || ''} ${hint.description || ''} ${hint.instruction || ''}`.toLowerCase();
+
+  if (
+    hint.platform === 'mobile' ||
+    /\b(mobile|ios|android|tab-bar|bottom-nav|onboarding-app|wallet-app)\b/.test(text)
+  ) {
+    ctx.add('mobile');
+  }
+  if (
+    /\b(dashboard|admin|analytics|overview|report|reports|orders|customers|products|inventory|users|billing|audit|manage|backoffice|crud|table|metrics|crm|erp|cms|panel)\b/.test(
+      text,
+    ) ||
+    text.includes('admin-') ||
+    text.includes('manage-') ||
+    text.includes('kelola')
+  ) {
+    ctx.add('dashboard');
+  }
+  if (
+    /\b(home|landing|index|pricing|features|about|waitlist|showcase|marketing|hero|promo|beranda|publik)\b/.test(
+      text,
+    )
+  ) {
+    ctx.add('landing');
+  }
+  if (
+    /\b(login|signin|signup|register|auth|settings|profile|preferences|checkout|payment|form|wizard|onboarding)\b/.test(
+      text,
+    )
+  ) {
+    ctx.add('forms');
+  }
+  return ctx;
+}
+
 const FAST_MODE_SKILL_IDS = new Set([
   '01-design-system-guard',
   '03-semantic-dom-pins',
   '05-content-asset-hygiene',
   '06-surgical-patcher',
   '07-framework-compiler',
+  '11-antislop-negative-filter',
+  '17-anthropic-aesthetic-direction',
 ]);
 
-function pickActiveSkills(scopes: string[], disabled: Set<string>, fastMode?: boolean) {
+function pickActiveSkills(
+  scopes: string[],
+  disabled: Set<string>,
+  activeContexts: Set<string>,
+  fastMode?: boolean,
+) {
   return db
     .select()
     .from(skills)
     .where(eq(skills.isEnabled, 1))
+    .orderBy(asc(skills.sortOrder))
     .all()
     .filter((s) => !disabled.has(s.id))
-    .filter((s) => !fastMode || s.isSystem === 0 || FAST_MODE_SKILL_IDS.has(s.id))
-    .filter((s) => (JSON.parse(s.taskScopesJson) as string[]).some((sc) => scopes.includes(sc)));
+    .filter((s) => (JSON.parse(s.taskScopesJson) as string[]).some((sc) => scopes.includes(sc)))
+    .filter((s) => {
+      let tags: string[] = ['always'];
+      try {
+        const parsed = JSON.parse(s.contextTagsJson || '["always"]');
+        if (Array.isArray(parsed) && parsed.length) tags = parsed;
+      } catch {
+        tags = ['always'];
+      }
+      const matchesContext = tags.includes('always') || tags.some((t) => activeContexts.has(t));
+      if (!matchesContext) return false;
+      if (!fastMode) return true;
+      const isSpecialist = !tags.includes('always');
+      return s.isSystem === 0 || FAST_MODE_SKILL_IDS.has(s.id) || isSpecialist;
+    });
 }
 
-// Build system prompt: role directive + DNA + enabled skills filtered by task scope
+// Build system prompt: role directive + DNA + enabled skills filtered by task scope & screen context
 export function composeSystemPrompt(
   jobType: JobType,
   projectId?: string,
-  _screenId?: string,
-  extra?: { screenContext?: string; assetManifest?: string; fastMode?: boolean },
+  screenId?: string,
+  extra?: {
+    screenContext?: string;
+    assetManifest?: string;
+    fastMode?: boolean;
+    screenHint?: ScreenContextHint;
+    layoutOverride?: string;
+    groupShellHtml?: string;
+  },
 ): string {
   const scopes = SCOPE_MAP[jobType] || ['generate'];
   const parts: string[] = [`You are the KanvasForge ${ROLE_NAME[jobType] || 'AI Design'} Agent.`];
   const disabled = new Set<string>();
   const dnaCap = extra?.fastMode ? 2500 : 5000;
 
+  let hint: ScreenContextHint = { ...(extra?.screenHint || {}) };
+  if (screenId && (!hint.slug || !hint.title)) {
+    const scr = db.select().from(screens).where(eq(screens.id, screenId)).get();
+    if (scr) {
+      hint = {
+        slug: hint.slug || scr.slug,
+        title: hint.title || scr.title,
+        description: hint.description || scr.description || undefined,
+        instruction: hint.instruction,
+      };
+    }
+  }
+
   if (projectId) {
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
     if (project) {
+      hint.platform = hint.platform || project.platform;
       if (project.projectDnaHtml) {
-        parts.push(`## Project DNA (canonical extracted design patterns)\n${project.projectDnaHtml.slice(0, dnaCap)}`);
+        const hasGroupLayout = Boolean(extra?.layoutOverride?.trim() || extra?.groupShellHtml?.trim());
+        const rawDna = hasGroupLayout
+          ? project.projectDnaHtml.replace(/\n### Canonical Shared Layout Parts[\s\S]*$/, '')
+          : project.projectDnaHtml;
+        if (rawDna.trim()) {
+          parts.push(`## Project DNA (canonical extracted design patterns)\n${rawDna.slice(0, dnaCap)}`);
+        }
+      }
+      if (extra?.layoutOverride?.trim() || extra?.groupShellHtml?.trim()) {
+        const groupLines = ['## Group Layout Override (MUST follow for this screen group instead of public navbar)'];
+        if (extra?.layoutOverride?.trim()) groupLines.push(extra.layoutOverride.trim());
+        if (extra?.groupShellHtml?.trim()) {
+          groupLines.push(`### Canonical Group Shared Layout Parts (reuse identically across this group)\n${extra.groupShellHtml.trim()}`);
+        }
+        parts.push(groupLines.join('\n\n'));
       }
       const tokens = JSON.parse(project.designTokensJson || '{}');
       if (Object.keys(tokens).length) {
@@ -102,7 +204,8 @@ export function composeSystemPrompt(
     if (extra?.assetManifest) parts.push(`## Asset Manifest\n${extra.assetManifest}`);
   }
 
-  const enabled = pickActiveSkills(scopes, disabled, extra?.fastMode);
+  const activeContexts = detectScreenContexts(hint);
+  const enabled = pickActiveSkills(scopes, disabled, activeContexts, extra?.fastMode);
   if (enabled.length) {
     parts.push(`## Active Design Skills (MUST follow)\n${enabled.map((s) => s.content).join('\n\n')}`);
   }
@@ -113,6 +216,7 @@ const SCOPE_MAP: Record<JobType, string[]> = {
   prd_questions: [],
   prd_generate: [],
   extract_plan: ['generate'],
+  plan_screens: [],
   generate_screen: ['generate'],
   generate_state: ['generate'],
   generate_variations: ['generate'],
@@ -127,6 +231,7 @@ const ROLE_NAME: Record<JobType, string> = {
   prd_questions: 'PRD Architect',
   prd_generate: 'PRD Architect',
   extract_plan: 'Screen Planner',
+  plan_screens: 'Multi-Screen Architect',
   generate_screen: 'UI Designer',
   generate_state: 'UI Designer',
   generate_variations: 'UI Variations Designer',

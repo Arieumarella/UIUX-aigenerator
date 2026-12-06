@@ -12,8 +12,9 @@ export function seedDefaultSkills() {
       .values({
         id: s.id,
         name: s.name,
-        category: 'core',
+        category: s.category || 'core',
         taskScopesJson: JSON.stringify(s.taskScopes),
+        contextTagsJson: JSON.stringify(s.contextTags || ['always']),
         content: s.content,
         isEnabled: 1,
         isSystem: 1,

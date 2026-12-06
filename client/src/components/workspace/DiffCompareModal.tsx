@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { X, History, SplitSquareHorizontal } from 'lucide-react';
 import type { SnapshotRow } from '../../lib/api';
 import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
+import { buildFontsHeadTags } from '../../../../shared/fonts';
 
 interface Props {
   snapshot: SnapshotRow;
@@ -19,7 +20,7 @@ function buildDoc(html: string, tokens: Record<string, string>, darkPreview: boo
     .map(([k, v]) => `${k}: ${v};`)
     .join(' ');
   const safe = sanitizePreviewHtml(html);
-  return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script><style>:root{${tokensCss}}html,body{margin:0;padding:0;}</style></head><body>${safe}</body></html>`;
+  return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>${buildFontsHeadTags(tokens)}<style>:root{${tokensCss}}html,body{margin:0;padding:0;}</style></head><body>${safe}</body></html>`;
 }
 
 export default function DiffCompareModal({

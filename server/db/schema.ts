@@ -26,8 +26,9 @@ export const settings = sqliteTable('settings', {
 export const skills = sqliteTable('skills', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
-  category: text('category').notNull(), // 'core' | 'custom'
+  category: text('category').notNull(), // 'core' | 'anti-slop' | 'craft' | 'specialist' | 'custom'
   taskScopesJson: text('task_scopes_json').notNull(),
+  contextTagsJson: text('context_tags_json').notNull().default('["always"]'),
   content: text('content').notNull(),
   isEnabled: integer('is_enabled').notNull().default(1),
   isSystem: integer('is_system').notNull().default(1),
