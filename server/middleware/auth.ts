@@ -1,7 +1,8 @@
-import type { Context, Next } from 'hono';
+import type { Context, MiddlewareHandler, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { getSessionUser } from '../services/authService.js';
 import { SESSION_COOKIE } from '../../shared/constants.js';
+import type { UserRole } from '../../shared/types.js';
 
 export function clientIp(c: Context): string {
   return (
@@ -11,7 +12,7 @@ export function clientIp(c: Context): string {
   );
 }
 
-export interface AuthUser { id: string; username: string; role: string }
+export interface AuthUser { id: string; username: string; role: UserRole }
 
 declare module 'hono' {
   interface ContextVariableMap { user: AuthUser; sessionToken: string }
@@ -28,6 +29,17 @@ export async function attachUser(c: Context, next: Next) {
 export async function requireAuth(c: Context, next: Next) {
   if (!c.get('user')) return c.json({ error: 'Unauthorized' }, 401);
   await next();
+}
+
+export function requireRole<P extends string = any>(...allowed: UserRole[]): MiddlewareHandler<any, P> {
+  return async (c, next) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Unauthorized' }, 401);
+    if (!allowed.includes(user.role)) {
+      return c.json({ error: 'Akses ditolak untuk role Anda' }, 403);
+    }
+    await next();
+  };
 }
 
 // Sliding-window brute-force limiter: 5 failures / 15 min / IP

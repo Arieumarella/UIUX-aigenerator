@@ -7,6 +7,7 @@ export const CANVAS_BRIDGE = String.raw`
 (function () {
   'use strict';
   var MODE = 'preview';
+  var READONLY = false;
   var PIN_UUID = 1;
 
   function post(msg) { try { parent.postMessage(msg, '*'); } catch (e) {} }
@@ -47,6 +48,7 @@ export const CANVAS_BRIDGE = String.raw`
       return;
     }
     if (MODE === 'preview') return;
+    if (el && el.getAttribute && el.getAttribute('contenteditable') === 'true') return;
     ev.preventDefault();
     ev.stopPropagation();
     var el = ev.target.closest('[data-uid],body>*');
@@ -68,6 +70,59 @@ export const CANVAS_BRIDGE = String.raw`
       el.setAttribute('data-uid', 'sel-' + (PIN_UUID++));
     }
   }
+
+  // ---- Inline Double-Click Text Edit (0 token) ----
+  document.addEventListener('dblclick', function (ev) {
+    if (READONLY || (MODE !== 'preview' && MODE !== 'direct-edit')) return;
+    var el = ev.target.closest('[data-uid]');
+    if (!el) return;
+    var tag = el.tagName;
+    if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') return;
+    if (el.children.length > 0 || !el.textContent || !el.textContent.trim()) return;
+    if (el.getAttribute('contenteditable') === 'true') return;
+
+    ev.preventDefault();
+    ev.stopPropagation();
+    ensureUidEl(el);
+    var uid = el.getAttribute('data-uid');
+    var originalText = el.textContent;
+    var originalOutline = el.style.outline;
+
+    el.setAttribute('contenteditable', 'true');
+    el.style.outline = '2px solid #4f46e5';
+    el.style.outlineOffset = '2px';
+    el.focus();
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    } catch (e) {}
+
+    var finished = false;
+    function finish(commit) {
+      if (finished) return;
+      finished = true;
+      el.removeAttribute('contenteditable');
+      el.style.outline = originalOutline;
+      el.removeEventListener('blur', onBlur);
+      el.removeEventListener('keydown', onKey);
+      if (!commit) {
+        el.textContent = originalText;
+        return;
+      }
+      if (el.textContent !== originalText) {
+        post({ type: 'KF_INLINE_TEXT_COMMIT', uid: uid, outerHtml: el.outerHTML });
+      }
+    }
+    function onBlur() { finish(true); }
+    function onKey(ke) {
+      if (ke.key === 'Escape') { ke.preventDefault(); finish(false); }
+      else if (ke.key === 'Enter' && !ke.shiftKey) { ke.preventDefault(); el.blur(); }
+    }
+    el.addEventListener('blur', onBlur);
+    el.addEventListener('keydown', onKey);
+  }, true);
 
   // ---- Direct micro-edit (0 token) ----
   function findEl(uid) { return document.querySelector('[data-uid="' + uid.replace(/"/g, '') + '"]'); }
@@ -114,6 +169,12 @@ export const CANVAS_BRIDGE = String.raw`
     document.querySelectorAll('svg.lucide, i[data-lucide]').forEach(function (el) {
       if (el.tagName === 'I') { ensureUidEl(el); issues.push({ kind: 'runtime', message: 'Lucide icon not rendered: ' + (el.getAttribute('data-lucide') || '?'), target_uid: el.getAttribute('data-uid') }); }
     });
+    var navSet = {};
+    document.querySelectorAll('[data-nav]').forEach(function (el) {
+      var slug = (el.getAttribute('data-nav') || '').trim();
+      if (slug) navSet[slug] = true;
+    });
+    post({ type: 'KF_NAV_LINKS', slugs: Object.keys(navSet) });
     post({ type: 'KF_LINT_RESULT', issues: issues });
   }
 
@@ -124,6 +185,7 @@ export const CANVAS_BRIDGE = String.raw`
   window.addEventListener('message', function (ev) {
     var m = ev.data || {};
     if (m.type === 'KF_SET_MODE') { MODE = m.mode; document.body.setAttribute('data-kf-mode', MODE); }
+    if (m.type === 'KF_SET_READONLY') { READONLY = !!m.readOnly; }
     if (m.type === 'KF_UPDATE_TOKENS') {
       var rootStyle = document.documentElement;
       Object.keys(m.cssVars || {}).forEach(function (k) { rootStyle.style.setProperty(k, m.cssVars[k]); });

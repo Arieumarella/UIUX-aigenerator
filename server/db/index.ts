@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, platform TEXT NOT NULL,
   target_stack TEXT NOT NULL, style_preset TEXT NOT NULL DEFAULT 'clean-saas',
   prd_markdown TEXT NOT NULL DEFAULT '', design_tokens_json TEXT NOT NULL DEFAULT '{}',
-  sitemap_json TEXT NOT NULL DEFAULT '[]', project_dna_html TEXT NOT NULL DEFAULT '',
+  sitemap_json TEXT NOT NULL DEFAULT '[]', shared_layout TEXT NOT NULL DEFAULT '',
+  project_dna_html TEXT NOT NULL DEFAULT '',
   disabled_skill_ids_json TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS screens (
@@ -70,10 +71,26 @@ CREATE TABLE IF NOT EXISTS share_links (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   token TEXT UNIQUE NOT NULL, pin_hash TEXT, allow_comments INTEGER NOT NULL DEFAULT 1,
   is_active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS screen_messages (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  screen_id TEXT NOT NULL REFERENCES screens(id) ON DELETE CASCADE,
+  role TEXT NOT NULL, content TEXT NOT NULL, job_id TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS components (
+  id TEXT PRIMARY KEY, project_id TEXT, name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'section', html_content TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT 'Admin', created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_screens_project ON screens(project_id, order_index);
 CREATE INDEX IF NOT EXISTS idx_jobs_project ON ai_jobs(project_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_screen_messages_screen ON screen_messages(screen_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_components_created ON components(created_at);
 `);
+
+// Idempotent column migrations for existing databases
+const projectCols = sqlite.prepare('PRAGMA table_info(projects)').all() as { name: string }[];
+if (!projectCols.some((c) => c.name === 'shared_layout')) {
+  sqlite.exec("ALTER TABLE projects ADD COLUMN shared_layout TEXT NOT NULL DEFAULT ''");
+}
 
 export const db = drizzle(sqlite, { schema });
 export { sqlite };

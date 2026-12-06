@@ -2,22 +2,16 @@ import { Hono } from 'hono';
 import { db, nowMs } from '../db/index.js';
 import { skills } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
-import { requireAuth } from '../middleware/auth.js';
-import { DEFAULT_SKILLS } from '../seeds/defaultSkills.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
+import { seedDefaultSkills } from '../services/bootstrap.js';
 
 export const skillsRoutes = new Hono();
 skillsRoutes.use('*', requireAuth);
 
-// Seed default skills on first call (idempotent)
 let seeded = false;
 function ensureSeeded() {
   if (seeded) return;
-  for (const s of DEFAULT_SKILLS) {
-    db.insert(skills).values({
-      id: s.id, name: s.name, category: 'core', taskScopesJson: JSON.stringify(s.taskScopes),
-      content: s.content, isEnabled: 1, isSystem: 1, sortOrder: s.sortOrder, updatedAt: nowMs(),
-    }).onConflictDoNothing().run();
-  }
+  seedDefaultSkills();
   seeded = true;
 }
 
@@ -30,18 +24,18 @@ skillsRoutes.get('/', (c) => {
   })));
 });
 
-skillsRoutes.put('/:id/toggle', (c) => {
+skillsRoutes.put('/:id/toggle', requireRole('admin'), (c) => {
   ensureSeeded();
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const row = db.select().from(skills).where(eq(skills.id, id)).get();
   if (!row) return c.json({ error: 'Not found' }, 404);
   db.update(skills).set({ isEnabled: row.isEnabled ? 0 : 1, updatedAt: nowMs() }).where(eq(skills.id, id)).run();
   return c.json({ ok: true, isEnabled: row.isEnabled ? 0 : 1 });
 });
 
-skillsRoutes.put('/:id', async (c) => {
+skillsRoutes.put('/:id', requireRole('admin'), async (c) => {
   ensureSeeded();
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const row = db.select().from(skills).where(eq(skills.id, id)).get();
   if (!row) return c.json({ error: 'Not found' }, 404);
   const body = await c.req.json<{ name?: string; content?: string; taskScopes?: string[] }>().catch(() => null);
@@ -57,7 +51,7 @@ skillsRoutes.put('/:id', async (c) => {
   return c.json({ ok: true });
 });
 
-skillsRoutes.post('/', async (c) => {
+skillsRoutes.post('/', requireRole('admin'), async (c) => {
   ensureSeeded();
   const body = await c.req.json<{ name?: string; content?: string; taskScopes?: string[] }>().catch(() => null);
   const name = body?.name?.trim();
@@ -72,8 +66,8 @@ skillsRoutes.post('/', async (c) => {
   return c.json({ ok: true, id });
 });
 
-skillsRoutes.delete('/:id', (c) => {
-  const id = c.req.param('id');
+skillsRoutes.delete('/:id', requireRole('admin'), (c) => {
+  const id = c.req.param('id')!;
   const row = db.select().from(skills).where(eq(skills.id, id)).get();
   if (!row) return c.json({ error: 'Not found' }, 404);
   if (row.isSystem) return c.json({ error: 'System skills cannot be deleted (disable instead)' }, 403);

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sqlite, db } from './db/index.js';
 import { attachUser } from './middleware/auth.js';
+import { seedDefaultSkills, recoverStuckJobs } from './services/bootstrap.js';
 import { skillsRoutes } from './routes/skills.js';
 import { authRoutes } from './routes/auth.js';
 import { settingsRoutes } from './routes/settings.js';
@@ -49,10 +50,14 @@ import { projectsRoutes } from './routes/projects.js';
 import { shareRoutes } from './routes/share.js';
 import { aiRoutes } from './routes/ai.js';
 import { assetsRoutes } from './routes/assets.js';
+import { usersRoutes } from './routes/users.js';
+import { componentsRoutes } from './routes/components.js';
 app.route('/api/projects', projectsRoutes);
 app.route('/api/share', shareRoutes);
 app.route('/api/ai', aiRoutes);
 app.route('/api/assets', assetsRoutes);
+app.route('/api/users', usersRoutes);
+app.route('/api/components', componentsRoutes);
 
 // Static frontend
 const DIST = process.env.KF_DIST_DIR || path.join(process.cwd(), 'dist');
@@ -61,6 +66,9 @@ if (fs.existsSync(DIST)) {
   // SPA fallback
   app.get('*', (c) => c.html(fs.readFileSync(path.join(DIST, 'index.html'), 'utf-8')));
 }
+
+seedDefaultSkills();
+recoverStuckJobs();
 
 const PORT = Number(process.env.PORT || 3000);
 serve({ fetch: app.fetch, port: PORT }, (info) => {

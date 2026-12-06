@@ -1,10 +1,13 @@
 import { Hono } from 'hono';
 import crypto from 'node:crypto';
-import { db, nowMs } from '../db/index.js';
-import { projects, screens, screenSnapshots, comments } from '../db/schema.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { db, sqlite, nowMs } from '../db/index.js';
+import { projects, screens, screenSnapshots, comments, assets, screenMessages, components } from '../db/schema.js';
 import { eq, asc, and } from 'drizzle-orm';
-import { requireAuth } from '../middleware/auth.js';
-import { extractDna } from '../services/skillEngine.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
+import { ensureProjectDna, extractDna } from '../services/skillEngine.js';
+import { insertComponentHtml, replaceElementByUid, replaceSharedPart, sanitizeAiHtml } from '../services/htmlDom.js';
 import type { Platform, TargetStack } from '../../shared/types.js';
 
 export const projectsRoutes = new Hono();
@@ -12,14 +15,24 @@ projectsRoutes.use('*', requireAuth);
 
 const VALID_PLATFORMS: Platform[] = ['web', 'mobile', 'desktop', 'responsive'];
 const VALID_STACKS: TargetStack[] = ['html', 'react', 'vue', 'svelte'];
+const UPLOADS_DIR = process.env.KF_UPLOADS_DIR || '/data/uploads';
 
 // ---- Projects CRUD ----
 projectsRoutes.get('/', (c) => {
-  const rows = db.select({
-    id: projects.id, name: projects.name, description: projects.description,
-    platform: projects.platform, targetStack: projects.targetStack,
-    stylePreset: projects.stylePreset, createdAt: projects.createdAt, updatedAt: projects.updatedAt,
-  }).from(projects).orderBy(projects.updatedAt).all();
+  const rows = db
+    .select({
+      id: projects.id,
+      name: projects.name,
+      description: projects.description,
+      platform: projects.platform,
+      targetStack: projects.targetStack,
+      stylePreset: projects.stylePreset,
+      createdAt: projects.createdAt,
+      updatedAt: projects.updatedAt,
+    })
+    .from(projects)
+    .orderBy(projects.updatedAt)
+    .all();
   return c.json(rows.reverse());
 });
 
@@ -29,59 +42,200 @@ projectsRoutes.get('/:id', (c) => {
   return c.json(project);
 });
 
-projectsRoutes.post('/', async (c) => {
-  const body = await c.req.json<{
-    name?: string; description?: string; platform?: Platform; targetStack?: TargetStack;
-    stylePreset?: string; prdMarkdown?: string;
-  }>().catch(() => null);
+projectsRoutes.post('/', requireRole('admin', 'editor'), async (c) => {
+  const body = await c.req
+    .json<{
+      name?: string;
+      description?: string;
+      platform?: Platform;
+      targetStack?: TargetStack;
+      stylePreset?: string;
+      prdMarkdown?: string;
+      designTokensJson?: string;
+    }>()
+    .catch(() => null);
   const name = body?.name?.trim();
   if (!name) return c.json({ error: 'Name required' }, 400);
   if (!body?.platform || !VALID_PLATFORMS.includes(body.platform)) return c.json({ error: 'Invalid platform' }, 400);
   if (!body?.targetStack || !VALID_STACKS.includes(body.targetStack)) return c.json({ error: 'Invalid targetStack' }, 400);
+  let tokens = '{}';
+  if (body.designTokensJson) {
+    try {
+      JSON.parse(body.designTokensJson);
+      tokens = body.designTokensJson;
+    } catch {
+      return c.json({ error: 'Invalid designTokensJson' }, 400);
+    }
+  }
   const id = crypto.randomUUID();
-  db.insert(projects).values({
-    id, name, description: body.description?.trim() || null,
-    platform: body.platform, targetStack: body.targetStack,
-    stylePreset: body.stylePreset || 'clean-saas',
-    prdMarkdown: body.prdMarkdown || '',
-    createdAt: nowMs(), updatedAt: nowMs(),
-  }).run();
+  db.insert(projects)
+    .values({
+      id,
+      name,
+      description: body.description?.trim() || null,
+      platform: body.platform,
+      targetStack: body.targetStack,
+      stylePreset: body.stylePreset || 'clean-saas',
+      prdMarkdown: body.prdMarkdown || '',
+      designTokensJson: tokens,
+      createdAt: nowMs(),
+      updatedAt: nowMs(),
+    })
+    .run();
   return c.json({ ok: true, id });
 });
 
-projectsRoutes.put('/:id', async (c) => {
-  const id = c.req.param('id');
+projectsRoutes.put('/:id', requireRole('admin', 'editor'), async (c) => {
+  const id = c.req.param('id')!;
   const project = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{
-    name?: string; description?: string; stylePreset?: string; prdMarkdown?: string;
-    designTokensJson?: string; sitemapJson?: string; disabledSkillIdsJson?: string;
-  }>().catch(() => null);
+  const body = await c.req
+    .json<{
+      name?: string;
+      description?: string;
+      stylePreset?: string;
+      prdMarkdown?: string;
+      sharedLayout?: string;
+      designTokensJson?: string;
+      sitemapJson?: string;
+      disabledSkillIdsJson?: string;
+    }>()
+    .catch(() => null);
   if (!body) return c.json({ error: 'Invalid body' }, 400);
   const patch: Record<string, unknown> = { updatedAt: nowMs() };
   if (body.name?.trim()) patch.name = body.name.trim();
   if (body.description !== undefined) patch.description = body.description;
   if (body.stylePreset) patch.stylePreset = body.stylePreset;
   if (body.prdMarkdown !== undefined) patch.prdMarkdown = body.prdMarkdown;
-  if (body.designTokensJson !== undefined) { try { JSON.parse(body.designTokensJson); patch.designTokensJson = body.designTokensJson; } catch { return c.json({ error: 'Invalid designTokensJson' }, 400); } }
-  if (body.sitemapJson !== undefined) { try { JSON.parse(body.sitemapJson); patch.sitemapJson = body.sitemapJson; } catch { return c.json({ error: 'Invalid sitemapJson' }, 400); } }
-  if (body.disabledSkillIdsJson !== undefined) { try { JSON.parse(body.disabledSkillIdsJson); patch.disabledSkillIdsJson = body.disabledSkillIdsJson; } catch { return c.json({ error: 'Invalid disabledSkillIdsJson' }, 400); } }
+  if (body.sharedLayout !== undefined) patch.sharedLayout = body.sharedLayout;
+  if (body.designTokensJson !== undefined) {
+    try {
+      JSON.parse(body.designTokensJson);
+      patch.designTokensJson = body.designTokensJson;
+    } catch {
+      return c.json({ error: 'Invalid designTokensJson' }, 400);
+    }
+  }
+  if (body.sitemapJson !== undefined) {
+    try {
+      JSON.parse(body.sitemapJson);
+      patch.sitemapJson = body.sitemapJson;
+    } catch {
+      return c.json({ error: 'Invalid sitemapJson' }, 400);
+    }
+  }
+  if (body.disabledSkillIdsJson !== undefined) {
+    try {
+      JSON.parse(body.disabledSkillIdsJson);
+      patch.disabledSkillIdsJson = body.disabledSkillIdsJson;
+    } catch {
+      return c.json({ error: 'Invalid disabledSkillIdsJson' }, 400);
+    }
+  }
   db.update(projects).set(patch).where(eq(projects.id, id)).run();
   return c.json({ ok: true });
 });
 
-projectsRoutes.delete('/:id', (c) => {
-  const id = c.req.param('id');
+projectsRoutes.delete('/:id', requireRole('admin', 'editor'), (c) => {
+  const id = c.req.param('id')!;
   const project = db.select().from(projects).where(eq(projects.id, id)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
   db.delete(projects).where(eq(projects.id, id)).run();
-  const dir = process.env.KF_UPLOADS_DIR || '/data/uploads';
-  try { fs.rmSync(path.join(dir, id), { recursive: true, force: true }); } catch { /* */ }
+  try {
+    fs.rmSync(path.join(UPLOADS_DIR, id), { recursive: true, force: true });
+  } catch {
+    /* */
+  }
   return c.json({ ok: true });
 });
 
-import fs from 'node:fs';
-import path from 'node:path';
+projectsRoutes.post('/:id/duplicate', requireRole('admin', 'editor'), (c) => {
+  const sourceId = c.req.param('id')!;
+  const project = db.select().from(projects).where(eq(projects.id, sourceId)).get();
+  if (!project) return c.json({ error: 'Not found' }, 404);
+
+  const newProjectId = crypto.randomUUID();
+  const ts = nowMs();
+
+  db.insert(projects)
+    .values({
+      id: newProjectId,
+      name: `${project.name} (Copy)`,
+      description: project.description,
+      platform: project.platform,
+      targetStack: project.targetStack,
+      stylePreset: project.stylePreset,
+      prdMarkdown: project.prdMarkdown,
+      designTokensJson: project.designTokensJson,
+      sitemapJson: project.sitemapJson,
+      sharedLayout: project.sharedLayout,
+      projectDnaHtml: project.projectDnaHtml,
+      disabledSkillIdsJson: project.disabledSkillIdsJson,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+    .run();
+
+  const srcAssets = db.select().from(assets).where(eq(assets.projectId, sourceId)).all();
+  const assetRewrites: [string, string][] = [];
+  if (srcAssets.length) {
+    const srcDir = path.join(UPLOADS_DIR, sourceId);
+    const dstDir = path.join(UPLOADS_DIR, newProjectId);
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const a of srcAssets) {
+      const newAssetId = crypto.randomUUID();
+      const srcPath = path.join(srcDir, a.filename);
+      const dstPath = path.join(dstDir, a.filename);
+      if (fs.existsSync(srcPath)) {
+        fs.copyFileSync(srcPath, dstPath);
+      }
+      db.insert(assets)
+        .values({
+          id: newAssetId,
+          projectId: newProjectId,
+          filename: a.filename,
+          originalName: a.originalName,
+          label: a.label,
+          usageNote: a.usageNote,
+          mimeType: a.mimeType,
+          assetType: a.assetType,
+          sizeBytes: a.sizeBytes,
+          createdAt: ts,
+        })
+        .run();
+      assetRewrites.push([`/api/assets/${sourceId}/${a.id}`, `/api/assets/${newProjectId}/${newAssetId}`]);
+    }
+  }
+
+  const rewriteUrls = (input: string) => {
+    let out = input;
+    for (const [oldUrl, newUrl] of assetRewrites) {
+      out = out.split(oldUrl).join(newUrl);
+    }
+    return out;
+  };
+
+  for (const s of listScreens(sourceId)) {
+    db.insert(screens)
+      .values({
+        id: crypto.randomUUID(),
+        projectId: newProjectId,
+        slug: s.slug,
+        title: s.title,
+        description: s.description,
+        orderIndex: s.orderIndex,
+        htmlContent: rewriteUrls(s.htmlContent),
+        statesJson: rewriteUrls(s.statesJson),
+        isDnaSource: s.isDnaSource,
+        lintReportJson: s.lintReportJson,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      .run();
+  }
+
+  return c.json({ ok: true, id: newProjectId });
+});
 
 // ---- Screens ----
 function listScreens(projectId: string) {
@@ -92,24 +246,60 @@ projectsRoutes.get('/:id/screens', (c) => {
   return c.json(listScreens(c.req.param('id')));
 });
 
-projectsRoutes.post('/:id/screens', async (c) => {
-  const projectId = c.req.param('id');
+projectsRoutes.post('/:id/screens', requireRole('admin', 'editor'), async (c) => {
+  const projectId = c.req.param('id')!;
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{ slug?: string; title?: string; description?: string; htmlContent?: string }>().catch(() => null);
+  const body = await c.req
+    .json<{ slug?: string; title?: string; description?: string; htmlContent?: string }>()
+    .catch(() => null);
   const slug = body?.slug?.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-') || `screen-${Date.now()}`;
   const title = body?.title?.trim() || slug;
   if (!slug) return c.json({ error: 'Slug required' }, 400);
-  const existing = db.select().from(screens).where(and(eq(screens.projectId, projectId), eq(screens.slug, slug))).get();
+  const existing = db
+    .select()
+    .from(screens)
+    .where(and(eq(screens.projectId, projectId), eq(screens.slug, slug)))
+    .get();
   if (existing) return c.json({ error: 'Slug already exists' }, 409);
   const count = listScreens(projectId).length;
   const id = crypto.randomUUID();
-  db.insert(screens).values({
-    id, projectId, slug, title, description: body?.description || null,
-    orderIndex: count, htmlContent: body?.htmlContent || '',
-    createdAt: nowMs(), updatedAt: nowMs(),
-  }).run();
+  const safeHtml = body?.htmlContent ? sanitizeAiHtml(body.htmlContent) : '';
+  db.insert(screens)
+    .values({
+      id,
+      projectId,
+      slug,
+      title,
+      description: body?.description || null,
+      orderIndex: count,
+      htmlContent: safeHtml,
+      createdAt: nowMs(),
+      updatedAt: nowMs(),
+    })
+    .run();
+  if (safeHtml.trim()) ensureProjectDna(projectId);
   return c.json({ ok: true, id, slug });
+});
+
+// Reorder screens cleanly (MUST come before /:id/screens/:screenId)
+projectsRoutes.put('/:id/screens/reorder', requireRole('admin', 'editor'), async (c) => {
+  const projectId = c.req.param('id')!;
+  const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+  if (!project) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<{ screenIds?: string[] }>().catch(() => null);
+  if (!Array.isArray(body?.screenIds)) return c.json({ error: 'screenIds required' }, 400);
+
+  const tx = sqlite.transaction((ids: string[]) => {
+    ids.forEach((sid, idx) => {
+      db.update(screens)
+        .set({ orderIndex: idx, updatedAt: nowMs() })
+        .where(and(eq(screens.id, sid), eq(screens.projectId, projectId)))
+        .run();
+    });
+  });
+  tx(body.screenIds);
+  return c.json({ ok: true });
 });
 
 projectsRoutes.get('/:id/screens/:screenId', (c) => {
@@ -118,44 +308,134 @@ projectsRoutes.get('/:id/screens/:screenId', (c) => {
   return c.json(screen);
 });
 
-projectsRoutes.put('/:id/screens/:screenId', async (c) => {
-  const projectId = c.req.param('id');
-  const screenId = c.req.param('screenId');
+projectsRoutes.put('/:id/screens/:screenId', requireRole('admin', 'editor'), async (c) => {
+  const projectId = c.req.param('id')!;
+  const screenId = c.req.param('screenId')!;
   const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
   if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{
-    title?: string; description?: string; htmlContent?: string; statesJson?: string;
-    lintReportJson?: string; snapshotLabel?: string;
-  }>().catch(() => null);
+  const body = await c.req
+    .json<{
+      title?: string;
+      description?: string;
+      htmlContent?: string;
+      statesJson?: string;
+      lintReportJson?: string;
+      snapshotLabel?: string;
+    }>()
+    .catch(() => null);
   if (!body) return c.json({ error: 'Invalid body' }, 400);
   const patch: Record<string, unknown> = { updatedAt: nowMs() };
   if (body.title?.trim()) patch.title = body.title.trim();
   if (body.description !== undefined) patch.description = body.description;
-  if (body.lintReportJson !== undefined) { try { JSON.parse(body.lintReportJson); patch.lintReportJson = body.lintReportJson; } catch { return c.json({ error: 'Invalid lintReportJson' }, 400); } }
-  if (body.statesJson !== undefined) { try { JSON.parse(body.statesJson); patch.statesJson = body.statesJson; } catch { return c.json({ error: 'Invalid statesJson' }, 400); } }
-  if (body.htmlContent !== undefined && body.htmlContent !== screen.htmlContent) {
-    patch.htmlContent = body.htmlContent;
-    if (screen.htmlContent && body.snapshotLabel) {
-      const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screenId)).all().length;
-      db.insert(screenSnapshots).values({
-        id: crypto.randomUUID(), screenId, versionNumber: last + 1, label: body.snapshotLabel,
-        htmlContent: screen.htmlContent, statesJson: screen.statesJson, createdAt: nowMs(),
-      }).run();
+  if (body.lintReportJson !== undefined) {
+    try {
+      JSON.parse(body.lintReportJson);
+      patch.lintReportJson = body.lintReportJson;
+    } catch {
+      return c.json({ error: 'Invalid lintReportJson' }, 400);
+    }
+  }
+  if (body.statesJson !== undefined) {
+    try {
+      JSON.parse(body.statesJson);
+      patch.statesJson = body.statesJson;
+    } catch {
+      return c.json({ error: 'Invalid statesJson' }, 400);
+    }
+  }
+  if (body.htmlContent !== undefined) {
+    const safeHtml = sanitizeAiHtml(body.htmlContent);
+    if (safeHtml !== screen.htmlContent) {
+      patch.htmlContent = safeHtml;
+      if (screen.htmlContent && body.snapshotLabel) {
+        const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screenId)).all().length;
+        db.insert(screenSnapshots)
+          .values({
+            id: crypto.randomUUID(),
+            screenId,
+            versionNumber: last + 1,
+            label: body.snapshotLabel,
+            htmlContent: screen.htmlContent,
+            statesJson: screen.statesJson,
+            createdAt: nowMs(),
+          })
+          .run();
+      }
     }
   }
   db.update(screens).set(patch).where(eq(screens.id, screenId)).run();
+  if (typeof patch.htmlContent === 'string' && patch.htmlContent.trim()) {
+    ensureProjectDna(projectId);
+  }
   return c.json({ ok: true });
 });
 
-projectsRoutes.delete('/:id/screens/:screenId', (c) => {
-  const screenId = c.req.param('screenId');
+projectsRoutes.post('/:id/screens/:screenId/duplicate', requireRole('admin', 'editor'), (c) => {
+  const projectId = c.req.param('id')!;
+  const screenId = c.req.param('screenId')!;
   const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
-  if (!screen || screen.projectId !== c.req.param('id')) return c.json({ error: 'Not found' }, 404);
+  if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
+
+  const existing = listScreens(projectId);
+  const slugSet = new Set(existing.map((s) => s.slug));
+  let slug = `${screen.slug}-copy`;
+  let n = 2;
+  while (slugSet.has(slug)) {
+    slug = `${screen.slug}-copy-${n++}`;
+  }
+
+  const newId = crypto.randomUUID();
+  db.insert(screens)
+    .values({
+      id: newId,
+      projectId,
+      slug,
+      title: `${screen.title} (Copy)`,
+      description: screen.description,
+      orderIndex: existing.length,
+      htmlContent: screen.htmlContent,
+      statesJson: screen.statesJson,
+      lintReportJson: screen.lintReportJson,
+      createdAt: nowMs(),
+      updatedAt: nowMs(),
+    })
+    .run();
+  return c.json({ ok: true, id: newId, slug });
+});
+
+projectsRoutes.delete('/:id/screens/:screenId', requireRole('admin', 'editor'), (c) => {
+  const screenId = c.req.param('screenId')!;
+  const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
+  if (!screen || screen.projectId !== c.req.param('id')!) return c.json({ error: 'Not found' }, 404);
   db.delete(screens).where(eq(screens.id, screenId)).run();
   return c.json({ ok: true });
 });
 
-// ---- Comments (pin) ----
+// ---- Chat history per screen ----
+projectsRoutes.get('/:id/screens/:screenId/messages', (c) => {
+  const projectId = c.req.param('id');
+  const screenId = c.req.param('screenId');
+  const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
+  if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
+  const rows = db
+    .select()
+    .from(screenMessages)
+    .where(eq(screenMessages.screenId, screenId))
+    .orderBy(asc(screenMessages.createdAt))
+    .all();
+  return c.json(rows);
+});
+
+projectsRoutes.delete('/:id/screens/:screenId/messages', requireRole('admin', 'editor'), (c) => {
+  const projectId = c.req.param('id')!;
+  const screenId = c.req.param('screenId')!;
+  const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
+  if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
+  db.delete(screenMessages).where(eq(screenMessages.screenId, screenId)).run();
+  return c.json({ ok: true });
+});
+
+// ---- Comments (pin — viewers can also post review pins!) ----
 projectsRoutes.get('/:id/comments', (c) => {
   const rows = db.select().from(comments).where(eq(comments.projectId, c.req.param('id'))).all();
   return c.json(rows.reverse());
@@ -163,49 +443,151 @@ projectsRoutes.get('/:id/comments', (c) => {
 
 projectsRoutes.post('/:id/comments', async (c) => {
   const projectId = c.req.param('id');
-  const body = await c.req.json<{
-    screenId?: string; targetUid?: string; elementTag?: string; elementSnippet?: string;
-    pinXPct?: number; pinYPct?: number; authorName?: string; instruction?: string; applyGlobally?: boolean;
-  }>().catch(() => null);
+  const body = await c.req
+    .json<{
+      screenId?: string;
+      targetUid?: string;
+      elementTag?: string;
+      elementSnippet?: string;
+      pinXPct?: number;
+      pinYPct?: number;
+      authorName?: string;
+      instruction?: string;
+      applyGlobally?: boolean;
+    }>()
+    .catch(() => null);
   if (!body?.screenId) return c.json({ error: 'screenId required' }, 400);
   const screen = db.select().from(screens).where(eq(screens.id, body.screenId)).get();
   if (!screen || screen.projectId !== projectId) return c.json({ error: 'Invalid screenId' }, 400);
   if (!body?.targetUid || !body.instruction?.trim()) return c.json({ error: 'targetUid & instruction required' }, 400);
   if (typeof body.pinXPct !== 'number' || typeof body.pinYPct !== 'number') return c.json({ error: 'pin coordinates required' }, 400);
   const id = crypto.randomUUID();
-  db.insert(comments).values({
-    id, projectId, screenId: screen.id,
-    targetUid: body.targetUid, elementTag: body.elementTag || null,
-    elementSnippet: (body.elementSnippet || '').slice(0, 500),
-    pinXPct: Math.max(0, Math.min(100, body.pinXPct)), pinYPct: Math.max(0, Math.min(100, body.pinYPct)),
-    authorName: (body.authorName || 'Admin').slice(0, 60), instruction: body.instruction.trim().slice(0, 2000),
-    applyGlobally: body.applyGlobally ? 1 : 0, status: 'open', createdAt: nowMs(),
-  }).run();
+  db.insert(comments)
+    .values({
+      id,
+      projectId,
+      screenId: screen.id,
+      targetUid: body.targetUid,
+      elementTag: body.elementTag || null,
+      elementSnippet: (body.elementSnippet || '').slice(0, 500),
+      pinXPct: Math.max(0, Math.min(100, body.pinXPct)),
+      pinYPct: Math.max(0, Math.min(100, body.pinYPct)),
+      authorName: (body.authorName || c.get('user')?.username || 'Admin').slice(0, 60),
+      instruction: body.instruction.trim().slice(0, 2000),
+      applyGlobally: body.applyGlobally ? 1 : 0,
+      status: 'open',
+      createdAt: nowMs(),
+    })
+    .run();
   return c.json({ ok: true, id });
 });
 
-// Direct micro-edit persist (0 token) — replace single data-uid element
-projectsRoutes.post('/:id/screens/:screenId/patch-element', async (c) => {
-  const screenId = c.req.param('screenId');
+// Direct micro-edit persist (0 token) — replace single data-uid element safely via DOM parser
+projectsRoutes.post('/:id/screens/:screenId/patch-element', requireRole('admin', 'editor'), async (c) => {
+  const projectId = c.req.param('id')!;
+  const screenId = c.req.param('screenId')!;
   const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
-  if (!screen || screen.projectId !== c.req.param('id')) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{ targetUid?: string; newHtml?: string }>().catch(() => null);
+  if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<{ targetUid?: string; newHtml?: string; applyGlobally?: boolean }>().catch(() => null);
   if (!body?.targetUid || !body.newHtml) return c.json({ error: 'targetUid & newHtml required' }, 400);
-  const escaped = body.targetUid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`<([a-zA-Z][a-zA-Z0-9-]*)\\b[^>]*data-uid=["']${escaped}["'][^>]*>[\\s\\S]*?<\\/\\1>`);
-  if (!re.test(screen.htmlContent)) return c.json({ error: `Element data-uid="${body.targetUid}" not found` }, 404);
+
+  const safeElementHtml = sanitizeAiHtml(body.newHtml);
+  const patched = replaceElementByUid(screen.htmlContent, body.targetUid, safeElementHtml);
+  if (!patched.found) return c.json({ error: `Element data-uid="${body.targetUid}" not found` }, 404);
+
   const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screenId)).all().length;
-  db.insert(screenSnapshots).values({
-    id: crypto.randomUUID(), screenId, versionNumber: last + 1, label: `direct edit: ${body.targetUid}`,
-    htmlContent: screen.htmlContent, statesJson: screen.statesJson, createdAt: nowMs(),
-  }).run();
-  db.update(screens).set({ htmlContent: screen.htmlContent.replace(re, body.newHtml), updatedAt: nowMs() }).where(eq(screens.id, screenId)).run();
+  db.insert(screenSnapshots)
+    .values({
+      id: crypto.randomUUID(),
+      screenId,
+      versionNumber: last + 1,
+      label: `direct edit: ${body.targetUid}`,
+      htmlContent: screen.htmlContent,
+      statesJson: screen.statesJson,
+      createdAt: nowMs(),
+    })
+    .run();
+  db.update(screens).set({ htmlContent: patched.html, updatedAt: nowMs() }).where(eq(screens.id, screenId)).run();
+
+  let syncedScreens = 0;
+  if (body.applyGlobally && patched.sharedPart) {
+    for (const sib of listScreens(projectId)) {
+      if (sib.id === screenId || !sib.htmlContent.trim()) continue;
+      const sibRes = replaceSharedPart(sib.htmlContent, patched.sharedPart, safeElementHtml);
+      if (!sibRes.replaced) continue;
+      const sibSnaps = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, sib.id)).all().length;
+      db.insert(screenSnapshots)
+        .values({
+          id: crypto.randomUUID(),
+          screenId: sib.id,
+          versionNumber: sibSnaps + 1,
+          label: `global direct edit: ${patched.sharedPart}`,
+          htmlContent: sib.htmlContent,
+          statesJson: sib.statesJson,
+          createdAt: nowMs(),
+        })
+        .run();
+      db.update(screens).set({ htmlContent: sibRes.html, updatedAt: nowMs() }).where(eq(screens.id, sib.id)).run();
+      syncedScreens++;
+    }
+  }
+
+  return c.json({ ok: true, syncedScreens });
+});
+
+// Insert reusable component snippet into a screen (0 token)
+projectsRoutes.post('/:id/screens/:screenId/insert-component', requireRole('admin', 'editor'), async (c) => {
+  const projectId = c.req.param('id')!;
+  const screenId = c.req.param('screenId')!;
+  const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
+  if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
+
+  const body = await c.req
+    .json<{
+      componentId?: string;
+      htmlContent?: string;
+      position?: 'append' | 'prepend' | 'after_uid';
+      targetUid?: string;
+      label?: string;
+    }>()
+    .catch(() => null);
+
+  let snippet = body?.htmlContent?.trim() || '';
+  let compName = body?.label || 'component';
+  if (body?.componentId) {
+    const comp = db.select().from(components).where(eq(components.id, body.componentId)).get();
+    if (!comp) return c.json({ error: 'Komponen tidak ditemukan' }, 404);
+    snippet = comp.htmlContent;
+    compName = comp.name;
+  }
+  if (!snippet) return c.json({ error: 'componentId atau htmlContent wajib diisi' }, 400);
+
+  const safeSnippet = sanitizeAiHtml(snippet);
+  const nextHtml = sanitizeAiHtml(insertComponentHtml(screen.htmlContent, safeSnippet, body?.position || 'append', body?.targetUid));
+
+  if (screen.htmlContent) {
+    const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screenId)).all().length;
+    db.insert(screenSnapshots)
+      .values({
+        id: crypto.randomUUID(),
+        screenId,
+        versionNumber: last + 1,
+        label: `insert: ${compName}`,
+        htmlContent: screen.htmlContent,
+        statesJson: screen.statesJson,
+        createdAt: nowMs(),
+      })
+      .run();
+  }
+
+  db.update(screens).set({ htmlContent: nextHtml, updatedAt: nowMs() }).where(eq(screens.id, screenId)).run();
+  ensureProjectDna(projectId);
   return c.json({ ok: true });
 });
 
 // ---- DNA re-extract ----
-projectsRoutes.post('/:id/dna/reextract', (c) => {
-  const projectId = c.req.param('id');
+projectsRoutes.post('/:id/dna/reextract', requireRole('admin', 'editor'), (c) => {
+  const projectId = c.req.param('id')!;
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
   const rows = listScreens(projectId).filter((s) => s.htmlContent);
@@ -220,15 +602,37 @@ projectsRoutes.get('/:id/screens/:screenId/snapshots', (c) => {
   return c.json(rows.reverse());
 });
 
-projectsRoutes.post('/:id/screens/:screenId/snapshots/:snapId/restore', (c) => {
-  const snap = db.select().from(screenSnapshots).where(eq(screenSnapshots.id, c.req.param('snapId'))).get();
-  const screen = db.select().from(screens).where(eq(screens.id, c.req.param('screenId'))).get();
-  if (!snap || !screen || snap.screenId !== screen.id || screen.projectId !== c.req.param('id')) return c.json({ error: 'Not found' }, 404);
+projectsRoutes.post('/:id/screens/:screenId/snapshots/:snapId/restore', requireRole('admin', 'editor'), (c) => {
+  const snap = db.select().from(screenSnapshots).where(eq(screenSnapshots.id, c.req.param('snapId')!)).get();
+  const screen = db.select().from(screens).where(eq(screens.id, c.req.param('screenId')!)).get();
+  if (!snap || !screen || snap.screenId !== screen.id || screen.projectId !== c.req.param('id')!) {
+    return c.json({ error: 'Not found' }, 404);
+  }
   const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screen.id)).all().length;
-  db.insert(screenSnapshots).values({
-    id: crypto.randomUUID(), screenId: screen.id, versionNumber: last + 1, label: 'before restore',
-    htmlContent: screen.htmlContent, statesJson: screen.statesJson, createdAt: nowMs(),
-  }).run();
-  db.update(screens).set({ htmlContent: snap.htmlContent, statesJson: snap.statesJson, updatedAt: nowMs() }).where(eq(screens.id, screen.id)).run();
+  db.insert(screenSnapshots)
+    .values({
+      id: crypto.randomUUID(),
+      screenId: screen.id,
+      versionNumber: last + 1,
+      label: 'before restore',
+      htmlContent: screen.htmlContent,
+      statesJson: screen.statesJson,
+      createdAt: nowMs(),
+    })
+    .run();
+  db.update(screens)
+    .set({ htmlContent: snap.htmlContent, statesJson: snap.statesJson, updatedAt: nowMs() })
+    .where(eq(screens.id, screen.id))
+    .run();
+  return c.json({ ok: true });
+});
+
+projectsRoutes.delete('/:id/screens/:screenId/snapshots/:snapId', requireRole('admin', 'editor'), (c) => {
+  const snap = db.select().from(screenSnapshots).where(eq(screenSnapshots.id, c.req.param('snapId')!)).get();
+  const screen = db.select().from(screens).where(eq(screens.id, c.req.param('screenId')!)).get();
+  if (!snap || !screen || snap.screenId !== screen.id || screen.projectId !== c.req.param('id')!) {
+    return c.json({ error: 'Not found' }, 404);
+  }
+  db.delete(screenSnapshots).where(eq(screenSnapshots.id, snap.id)).run();
   return c.json({ ok: true });
 });

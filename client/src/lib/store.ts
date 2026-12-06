@@ -1,13 +1,15 @@
 import { create } from 'zustand';
-import type { LintIssue } from '../../../shared/types';
+import type { LintIssue, UserRole } from '../../../shared/types';
 
-export type CanvasMode = 'preview' | 'annotate' | 'direct-edit';
+export type CanvasMode = 'preview' | 'annotate' | 'direct-edit' | 'pan';
 
 interface AppState {
   theme: 'light' | 'dark';
   sidebarCollapsed: boolean;
+  user: { username: string; role: UserRole } | null;
   setTheme: (theme: 'light' | 'dark') => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
+  setUser: (user: { username: string; role: UserRole } | null) => void;
 }
 
 interface CanvasState {
@@ -19,6 +21,9 @@ interface CanvasState {
   viewport: 'desktop' | 'tablet' | 'mobile';
   darkPreview: boolean;
   autoFit: boolean;
+  fitMode: 'width' | 'page';
+  deviceChrome: boolean;
+  activeStateName: string | null;
   highlightUid: string | null;
   selectedUid: string | null;
   lintIssues: LintIssue[];
@@ -31,6 +36,9 @@ interface CanvasState {
   setViewport: (v: CanvasState['viewport']) => void;
   setDark: (d: boolean) => void;
   setAutoFit: (v: boolean) => void;
+  setFitMode: (m: 'width' | 'page') => void;
+  setDeviceChrome: (v: boolean) => void;
+  setActiveStateName: (s: string | null) => void;
   setHighlight: (uid: string | null) => void;
   select: (uid: string | null) => void;
   setLintIssues: (i: LintIssue[]) => void;
@@ -42,19 +50,27 @@ const themeFromStorage = (): 'light' | 'dark' => {
   try {
     const stored = localStorage.getItem('kf-theme');
     if (stored === 'dark' || stored === 'light') return stored;
-  } catch {}
+  } catch {
+    // ignore storage errors
+  }
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 };
 
 export const useApp = create<AppState>((set) => ({
   theme: themeFromStorage(),
   sidebarCollapsed: false,
+  user: null,
   setTheme: (theme) => {
     set({ theme });
-    try { localStorage.setItem('kf-theme', theme); } catch {}
+    try {
+      localStorage.setItem('kf-theme', theme);
+    } catch {
+      // ignore storage errors
+    }
     document.documentElement.classList.toggle('dark', theme === 'dark');
   },
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+  setUser: (user) => set({ user }),
 }));
 
 export const useCanvas = create<CanvasState>((set) => ({
@@ -66,18 +82,24 @@ export const useCanvas = create<CanvasState>((set) => ({
   viewport: 'desktop',
   darkPreview: false,
   autoFit: true,
+  fitMode: 'width',
+  deviceChrome: true,
+  activeStateName: null,
   highlightUid: null,
   selectedUid: null,
   lintIssues: [],
   activeJobId: null,
   nativeScroll: true,
-  setActiveScreen: (id) => set({ activeScreenId: id, selectedUid: null }),
+  setActiveScreen: (id) => set({ activeScreenId: id, selectedUid: null, activeStateName: null }),
   setMode: (mode) => set({ mode, selectedUid: null }),
-  setZoom: (zoom) => set({ zoom: Math.min(2, Math.max(0.25, zoom)) }),
+  setZoom: (zoom) => set({ zoom: Math.min(2.5, Math.max(0.2, zoom)) }),
   setPan: (pan) => set({ pan }),
   setViewport: (viewport) => set({ viewport }),
   setDark: (darkPreview) => set({ darkPreview }),
   setAutoFit: (autoFit) => set({ autoFit }),
+  setFitMode: (fitMode) => set({ fitMode, autoFit: true }),
+  setDeviceChrome: (deviceChrome) => set({ deviceChrome }),
+  setActiveStateName: (activeStateName) => set({ activeStateName }),
   setHighlight: (highlightUid) => set({ highlightUid }),
   select: (selectedUid) => set({ selectedUid }),
   setLintIssues: (lintIssues) => set({ lintIssues }),

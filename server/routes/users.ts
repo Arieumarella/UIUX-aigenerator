@@ -1,0 +1,99 @@
+import { Hono } from 'hono';
+import crypto from 'node:crypto';
+import { eq, asc } from 'drizzle-orm';
+import { db, nowMs } from '../db/index.js';
+import { users } from '../db/schema.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
+import { hashPassword } from '../services/authService.js';
+import type { UserRole } from '../../shared/types.js';
+
+export const usersRoutes = new Hono();
+usersRoutes.use('*', requireAuth, requireRole('admin'));
+
+const VALID_ROLES = new Set<UserRole>(['admin', 'editor', 'viewer']);
+
+usersRoutes.get('/', (c) => {
+  const rows = db
+    .select({
+      id: users.id,
+      username: users.username,
+      role: users.role,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .orderBy(asc(users.createdAt))
+    .all();
+  return c.json(rows);
+});
+
+usersRoutes.post('/', async (c) => {
+  const body = await c.req
+    .json<{ username?: string; password?: string; role?: UserRole }>()
+    .catch(() => null);
+  const username = body?.username?.trim();
+  const password = body?.password || '';
+  const role: UserRole = body?.role && VALID_ROLES.has(body.role) ? body.role : 'editor';
+
+  if (!username || username.length < 3) return c.json({ error: 'Username minimal 3 karakter' }, 400);
+  if (password.length < 8) return c.json({ error: 'Password minimal 8 karakter' }, 400);
+  const existing = db.select().from(users).where(eq(users.username, username)).get();
+  if (existing) return c.json({ error: 'Username sudah dipakai' }, 409);
+
+  const id = crypto.randomUUID();
+  db.insert(users)
+    .values({
+      id,
+      username,
+      passwordHash: hashPassword(password),
+      role,
+      createdAt: nowMs(),
+    })
+    .run();
+  return c.json({ ok: true, id, username, role });
+});
+
+usersRoutes.put('/:id/role', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ role?: UserRole }>().catch(() => null);
+  if (!body?.role || !VALID_ROLES.has(body.role)) return c.json({ error: 'Role tidak valid' }, 400);
+
+  const target = db.select().from(users).where(eq(users.id, id)).get();
+  if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
+
+  if (target.role === 'admin' && body.role !== 'admin') {
+    const adminCount = db.select().from(users).where(eq(users.role, 'admin')).all().length;
+    if (adminCount <= 1) return c.json({ error: 'Tidak bisa menurunkan admin terakhir' }, 400);
+  }
+
+  db.update(users).set({ role: body.role }).where(eq(users.id, id)).run();
+  return c.json({ ok: true });
+});
+
+usersRoutes.post('/:id/reset-password', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json<{ newPassword?: string }>().catch(() => null);
+  if (!body?.newPassword || body.newPassword.length < 8) {
+    return c.json({ error: 'Password baru minimal 8 karakter' }, 400);
+  }
+  const target = db.select().from(users).where(eq(users.id, id)).get();
+  if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
+
+  db.update(users).set({ passwordHash: hashPassword(body.newPassword) }).where(eq(users.id, id)).run();
+  return c.json({ ok: true });
+});
+
+usersRoutes.delete('/:id', (c) => {
+  const id = c.req.param('id');
+  const currentUser = c.get('user');
+  if (currentUser.id === id) return c.json({ error: 'Tidak bisa menghapus akun sendiri' }, 400);
+
+  const target = db.select().from(users).where(eq(users.id, id)).get();
+  if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
+  if (target.role === 'admin') {
+    const adminCount = db.select().from(users).where(eq(users.role, 'admin')).all().length;
+    if (adminCount <= 1) return c.json({ error: 'Tidak bisa menghapus admin terakhir' }, 400);
+  }
+
+  db.delete(users).where(eq(users.id, id)).run();
+  return c.json({ ok: true });
+});

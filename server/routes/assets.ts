@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { db, nowMs } from '../db/index.js';
 import { assets } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 import { ALLOWED_IMAGE_MIME, MAX_UPLOAD_BYTES, ASSET_TYPES } from '../../shared/constants.js';
 import type { AssetType } from '../../shared/types.js';
 
@@ -19,8 +19,8 @@ assetsRoutes.get('/:projectId', (c) => {
 });
 
 // Upload (multipart)
-assetsRoutes.post('/:projectId', async (c) => {
-  const projectId = c.req.param('projectId');
+assetsRoutes.post('/:projectId', requireRole('admin', 'editor'), async (c) => {
+  const projectId = c.req.param('projectId')!;
   const form = await c.req.formData();
   const file = form.get('file') as File | null;
   if (!file) return c.json({ error: 'file required' }, 400);
@@ -59,9 +59,9 @@ assetsRoutes.get('/:projectId/:id', (c) => {
   return c.body(fs.readFileSync(fp));
 });
 
-assetsRoutes.put('/:projectId/:id', async (c) => {
-  const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id'))).get();
-  if (!asset || asset.projectId !== c.req.param('projectId')) return c.json({ error: 'Not found' }, 404);
+assetsRoutes.put('/:projectId/:id', requireRole('admin', 'editor'), async (c) => {
+  const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id')!)).get();
+  if (!asset || asset.projectId !== c.req.param('projectId')!) return c.json({ error: 'Not found' }, 404);
   const body = await c.req.json<{ label?: string; usageNote?: string }>().catch(() => null);
   db.update(assets).set({
     label: body?.label !== undefined ? body.label.trim() : asset.label,
@@ -70,9 +70,9 @@ assetsRoutes.put('/:projectId/:id', async (c) => {
   return c.json({ ok: true });
 });
 
-assetsRoutes.delete('/:projectId/:id', (c) => {
-  const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id'))).get();
-  if (!asset || asset.projectId !== c.req.param('projectId')) return c.json({ error: 'Not found' }, 404);
+assetsRoutes.delete('/:projectId/:id', requireRole('admin', 'editor'), (c) => {
+  const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id')!)).get();
+  if (!asset || asset.projectId !== c.req.param('projectId')!) return c.json({ error: 'Not found' }, 404);
   db.delete(assets).where(eq(assets.id, asset.id)).run();
   try { fs.unlinkSync(path.join(UPLOADS_DIR, asset.projectId, asset.filename)); } catch { /* */ }
   return c.json({ ok: true });

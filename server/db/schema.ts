@@ -45,6 +45,7 @@ export const projects = sqliteTable('projects', {
   prdMarkdown: text('prd_markdown').notNull().default(''),
   designTokensJson: text('design_tokens_json').notNull().default('{}'),
   sitemapJson: text('sitemap_json').notNull().default('[]'),
+  sharedLayout: text('shared_layout').notNull().default(''),
   projectDnaHtml: text('project_dna_html').notNull().default(''),
   disabledSkillIdsJson: text('disabled_skill_ids_json').notNull().default('[]'),
   createdAt: integer('created_at').notNull(),
@@ -129,5 +130,25 @@ export const shareLinks = sqliteTable('share_links', {
   pinHash: text('pin_hash'),
   allowComments: integer('allow_comments').notNull().default(1),
   isActive: integer('is_active').notNull().default(1),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const screenMessages = sqliteTable('screen_messages', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  screenId: text('screen_id').notNull().references(() => screens.id, { onDelete: 'cascade' }),
+  role: text('role').notNull(), // 'user' | 'assistant'
+  content: text('content').notNull(),
+  jobId: text('job_id'),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const components = sqliteTable('components', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id'),
+  name: text('name').notNull(),
+  category: text('category').notNull().default('section'),
+  htmlContent: text('html_content').notNull(),
+  createdBy: text('created_by').notNull().default('Admin'),
   createdAt: integer('created_at').notNull(),
 });

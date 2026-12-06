@@ -1,21 +1,30 @@
+import type { UserRole } from '../../../shared/types';
+
 // Typed fetch client
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string) {
+    super(message);
+  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : undefined,
     ...init,
-    body: init?.body instanceof FormData || typeof init?.body === 'string' ? init.body : init?.body ? JSON.stringify(init.body) as BodyInit : undefined,
+    body:
+      init?.body instanceof FormData || typeof init?.body === 'string'
+        ? init.body
+        : init?.body
+          ? (JSON.stringify(init.body) as BodyInit)
+          : undefined,
   });
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
-  if (res.status === 401 && !path.startsWith('/api/auth/')) {
-    // session gone (different device/browser or expired) — back to login instead of a white page
+  const isPublicShare = path.startsWith('/api/share/') && !path.startsWith('/api/share/admin/');
+  if (res.status === 401 && !path.startsWith('/api/auth/') && !isPublicShare) {
     if (location.pathname !== '/') location.replace('/');
   }
-  if (!res.ok) throw new ApiError(res.status, (data as any).error || res.statusText);
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error || res.statusText);
   return data as T;
 }
 
@@ -27,42 +36,183 @@ export const api = {
   upload: <T>(path: string, form: FormData) => request<T>(path, { method: 'POST', body: form }),
 };
 
-export interface AuthStatus { initialized: boolean; user: { username: string; role: string } | null }
+export interface AuthStatus {
+  initialized: boolean;
+  user: { username: string; role: UserRole } | null;
+}
 export interface ProjectRow {
-  id: string; name: string; description: string | null; platform: string;
-  targetStack: string; stylePreset: string; createdAt: number; updatedAt: number;
+  id: string;
+  name: string;
+  description: string | null;
+  platform: string;
+  targetStack: string;
+  stylePreset: string;
+  createdAt: number;
+  updatedAt: number;
 }
 export interface ProjectFull extends ProjectRow {
-  prdMarkdown: string; designTokensJson: string; sitemapJson: string;
-  projectDnaHtml: string; disabledSkillIdsJson: string;
+  prdMarkdown: string;
+  designTokensJson: string;
+  sitemapJson: string;
+  sharedLayout: string;
+  projectDnaHtml: string;
+  disabledSkillIdsJson: string;
 }
 export interface ScreenRow {
-  id: string; projectId: string; slug: string; title: string; description: string | null;
-  orderIndex: number; htmlContent: string; statesJson: string; isDnaSource: number;
-  lintReportJson: string; createdAt: number; updatedAt: number;
+  id: string;
+  projectId: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  orderIndex: number;
+  htmlContent: string;
+  statesJson: string;
+  isDnaSource: number;
+  lintReportJson: string;
+  createdAt: number;
+  updatedAt: number;
 }
 export interface CommentRow {
-  id: string; projectId: string; screenId: string; targetUid: string; elementTag: string | null;
-  elementSnippet: string | null; pinXPct: number; pinYPct: number; authorName: string;
-  instruction: string; attachedAssetIdsJson: string; applyGlobally: number; status: string; createdAt: number;
+  id: string;
+  projectId: string;
+  screenId: string;
+  targetUid: string;
+  elementTag: string | null;
+  elementSnippet: string | null;
+  pinXPct: number;
+  pinYPct: number;
+  authorName: string;
+  instruction: string;
+  attachedAssetIdsJson: string;
+  applyGlobally: number;
+  status: string;
+  createdAt: number;
 }
 export interface AssetRow {
-  id: string; projectId: string; filename: string; originalName: string; label: string;
-  usageNote: string; mimeType: string; assetType: string; sizeBytes: number; createdAt: number;
+  id: string;
+  projectId: string;
+  filename: string;
+  originalName: string;
+  label: string;
+  usageNote: string;
+  mimeType: string;
+  assetType: string;
+  sizeBytes: number;
+  createdAt: number;
   url?: string;
 }
 export interface SkillRow {
-  id: string; name: string; category: string; taskScopes: string[]; content: string;
-  isEnabled: number; isSystem: number; sortOrder: number; updatedAt: number;
+  id: string;
+  name: string;
+  category: string;
+  taskScopes: string[];
+  content: string;
+  isEnabled: number;
+  isSystem: number;
+  sortOrder: number;
+  updatedAt: number;
 }
 export interface RouterConfigRow {
-  baseUrl: string; apiKey: string; hasApiKey: boolean;
-  architectModel: string; designerModel: string; patcherModel: string;
-  compilerModel: string; fallbackModel: string; maxTokens: number; temperature: number;
+  baseUrl: string;
+  apiKey: string;
+  hasApiKey: boolean;
+  architectModel: string;
+  designerModel: string;
+  patcherModel: string;
+  compilerModel: string;
+  fallbackModel: string;
+  maxTokens: number;
+  temperature: number;
 }
 export interface JobRow {
-  id: string; jobType: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-  modelUsed: string | null; streamBuffer: string; resultJson: string | null;
-  errorMessage: string | null; promptTokens: number; completionTokens: number;
+  id: string;
+  jobType: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  modelUsed: string | null;
+  streamBuffer: string;
+  resultJson: string | null;
+  errorMessage: string | null;
+  promptTokens: number;
+  completionTokens: number;
 }
-export interface ShareLinkRow { id: string; projectId: string; token: string; hasPin: boolean; allowComments: number; isActive: number; createdAt: number }
+export interface ShareLinkRow {
+  id: string;
+  projectId: string;
+  token: string;
+  hasPin: boolean;
+  allowComments: number;
+  isActive: number;
+  createdAt: number;
+}
+export interface ScreenMessageRow {
+  id: string;
+  projectId: string;
+  screenId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  jobId: string | null;
+  createdAt: number;
+}
+export interface BatchStateRow {
+  projectId: string;
+  status: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled';
+  phase: 'plan' | 'design' | 'done';
+  total: number;
+  completed: number;
+  currentTitle: string;
+  error?: string;
+  steps: { slug: string; title: string; status: 'pending' | 'running' | 'done' | 'failed'; error?: string }[];
+  updatedAt: number;
+}
+export interface SnapshotRow {
+  id: string;
+  screenId: string;
+  versionNumber: number;
+  label: string;
+  htmlContent: string;
+  statesJson: string;
+  createdAt: number;
+}
+export interface TeamUserRow {
+  id: string;
+  username: string;
+  role: UserRole;
+  createdAt: number;
+}
+export interface ComponentItemRow {
+  id: string;
+  projectId: string | null;
+  name: string;
+  category: string;
+  htmlContent: string;
+  createdBy: string;
+  createdAt: number;
+}
+export interface PricingConfig {
+  default: { inputPer1M: number; outputPer1M: number };
+  models: Record<string, { inputPer1M: number; outputPer1M: number }>;
+}
+export interface UsageAnalyticsResponse {
+  byModel: {
+    model: string | null;
+    jobs: number;
+    promptTokens: number;
+    completionTokens: number;
+    estimatedCostUsd: number;
+  }[];
+  byProject: {
+    projectId: string;
+    projectName: string;
+    jobs: number;
+    promptTokens: number;
+    completionTokens: number;
+    estimatedCostUsd: number;
+  }[];
+  totals: {
+    jobs: number;
+    promptTokens: number;
+    completionTokens: number;
+    estimatedCostUsd: number;
+  };
+  pricing: PricingConfig;
+}

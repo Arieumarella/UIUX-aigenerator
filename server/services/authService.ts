@@ -3,6 +3,12 @@ import { db, nowMs } from '../db/index.js';
 import { users, sessions } from '../db/schema.js';
 import { eq, lt } from 'drizzle-orm';
 import { SESSION_TTL_MS } from '../../shared/constants.js';
+import type { UserRole } from '../../shared/types.js';
+
+const VALID_ROLES = new Set<UserRole>(['admin', 'editor', 'viewer']);
+function normalizeRole(role: string): UserRole {
+  return VALID_ROLES.has(role as UserRole) ? (role as UserRole) : 'viewer';
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -35,7 +41,7 @@ export function getSessionUser(token?: string) {
   if (!row) return null;
   if (row.expiresAt < nowMs()) { db.delete(sessions).where(eq(sessions.id, token)).run(); return null; }
   const user = db.select().from(users).where(eq(users.id, row.userId)).get();
-  return user ? { id: user.id, username: user.username, role: user.role } : null;
+  return user ? { id: user.id, username: user.username, role: normalizeRole(user.role) } : null;
 }
 
 export function destroySession(token: string) {
