@@ -8,11 +8,12 @@ interface Props {
   existing: ScreenRow[];
   onGenerate: (item: ScreenPlanItem) => void;
   onManual: (slug: string, title: string) => void;
+  onOpenVision?: () => void;
   onClose: () => void;
   busy: boolean;
 }
 
-export default function AddScreenModal({ sitemap, existing, onGenerate, onManual, onClose, busy }: Props) {
+export default function AddScreenModal({ sitemap, existing, onGenerate, onManual, onOpenVision, onClose, busy }: Props) {
   const [slug, setSlug] = useState('');
   const [title, setTitle] = useState('');
   const existingSlugs = new Set(existing.map((s) => s.slug));
@@ -51,6 +52,27 @@ export default function AddScreenModal({ sitemap, existing, onGenerate, onManual
             </div>
           ) : (
             <>
+              {onOpenVision && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenVision();
+                  }}
+                  className="w-full rounded-xl border border-primary-300 bg-primary-50/50 hover:bg-primary-50 px-3.5 py-2.5 text-left flex items-center justify-between gap-2.5 transition cursor-pointer"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-primary-700 dark:text-primary-400">
+                      Buat dari Screenshot / Mockup (Vision AI)
+                    </div>
+                    <div className="text-[11px] text-fg-muted mt-0.5">
+                      Upload atau paste Ctrl+V screenshot untuk dikonversi jadi screen
+                    </div>
+                  </div>
+                  <Sparkles className="w-4 h-4 text-primary-600 shrink-0" />
+                </button>
+              )}
+
               {remaining.length > 0 && (
                 <div>
                   <p className="kf-label">Dari Sitemap PRD ({remaining.length} tersisa)</p>

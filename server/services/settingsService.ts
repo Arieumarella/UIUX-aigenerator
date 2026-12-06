@@ -12,6 +12,7 @@ const DEFAULT_ROUTER: RouterConfig = {
   patcherModel: '',
   compilerModel: '',
   fallbackModel: '',
+  visionModel: '',
   maxTokens: 8192,
   temperature: 0.7,
 };

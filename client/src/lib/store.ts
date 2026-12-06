@@ -1,14 +1,16 @@
 import { create } from 'zustand';
 import type { LintIssue, UserRole } from '../../../shared/types';
 
-export type CanvasMode = 'preview' | 'annotate' | 'direct-edit' | 'pan';
+export type CanvasMode = 'preview' | 'annotate' | 'direct-edit' | 'inspect' | 'pan';
 
 interface AppState {
   theme: 'light' | 'dark';
   sidebarCollapsed: boolean;
+  fastMode: boolean;
   user: { username: string; role: UserRole } | null;
   setTheme: (theme: 'light' | 'dark') => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
+  setFastMode: (fast: boolean) => void;
   setUser: (user: { username: string; role: UserRole } | null) => void;
 }
 
@@ -56,9 +58,18 @@ const themeFromStorage = (): 'light' | 'dark' => {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 };
 
+const fastModeFromStorage = (): boolean => {
+  try {
+    return localStorage.getItem('kf-fast-mode') === '1';
+  } catch {
+    return false;
+  }
+};
+
 export const useApp = create<AppState>((set) => ({
   theme: themeFromStorage(),
   sidebarCollapsed: false,
+  fastMode: fastModeFromStorage(),
   user: null,
   setTheme: (theme) => {
     set({ theme });
@@ -70,6 +81,14 @@ export const useApp = create<AppState>((set) => ({
     document.documentElement.classList.toggle('dark', theme === 'dark');
   },
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+  setFastMode: (fastMode) => {
+    set({ fastMode });
+    try {
+      localStorage.setItem('kf-fast-mode', fastMode ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  },
   setUser: (user) => set({ user }),
 }));
 

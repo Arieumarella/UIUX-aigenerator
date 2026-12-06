@@ -9,6 +9,11 @@ import { runChatWithContinue } from './jobRunner.js';
 import { sanitizeAiHtml } from './htmlDom.js';
 import { assetManifestFor, EXTRACT_PLAN_PROMPT, extractJson, GENERATE_SCREEN_PROMPT } from './aiPrompts.js';
 
+export interface BatchOptions {
+  fastMode?: boolean;
+  concurrency?: number;
+}
+
 export interface BatchStep {
   slug: string;
   title: string;
@@ -50,12 +55,14 @@ export function cancelBatch(projectId: string): boolean {
   return false;
 }
 
-export function startBatch(projectId: string): BatchState {
+export function startBatch(projectId: string, opts?: BatchOptions): BatchState {
   const existing = batches.get(projectId);
   if (existing && existing.status === 'running') return existing;
 
   const ctrl = new AbortController();
   controllers.set(projectId, ctrl);
+  const fastMode = Boolean(opts?.fastMode);
+  const concurrency = Math.max(1, Math.min(4, Math.floor(opts?.concurrency ?? 3)));
 
   const state: BatchState = {
     projectId,
@@ -69,11 +76,17 @@ export function startBatch(projectId: string): BatchState {
   };
   batches.set(projectId, state);
 
-  queueMicrotask(() => runBatch(projectId, state, ctrl.signal));
+  queueMicrotask(() => runBatch(projectId, state, ctrl.signal, fastMode, concurrency));
   return state;
 }
 
-async function runBatch(projectId: string, state: BatchState, signal: AbortSignal) {
+async function runBatch(
+  projectId: string,
+  state: BatchState,
+  signal: AbortSignal,
+  fastMode: boolean,
+  concurrency: number,
+) {
   try {
     let project = db.select().from(projects).where(eq(projects.id, projectId)).get();
     if (!project) throw new Error('Project tidak ditemukan');
@@ -139,32 +152,45 @@ async function runBatch(projectId: string, state: BatchState, signal: AbortSigna
     state.updatedAt = nowMs();
 
     const manifest = assetManifestFor(projectId);
-    const maxTokens = Math.max(32768, cfg.maxTokens);
+    const maxTokens = Math.max(12288, cfg.maxTokens);
     let anyFailed = false;
 
-    for (let i = 0; i < plan.length; i++) {
-      if (signal.aborted) break;
-      const item = plan[i];
-      const step = state.steps[i];
-      if (step.status === 'done') continue;
+    const refreshCurrentTitle = () => {
+      const running = state.steps.filter((s) => s.status === 'running').map((s) => s.title);
+      if (running.length > 1) {
+        state.currentTitle = `${running.slice(0, 3).join(', ')} (${running.length} paralel)`;
+      } else if (running.length === 1) {
+        state.currentTitle = `${state.completed + 1}/${plan.length}: ${running[0]}`;
+      }
+      state.updatedAt = nowMs();
+    };
+
+    const buildOneScreen = async (idx: number) => {
+      if (signal.aborted) return;
+      const item = plan[idx];
+      const step = state.steps[idx];
+      if (!item || !step || step.status === 'done') return;
 
       step.status = 'running';
-      state.currentTitle = `${i + 1}/${plan.length}: ${item.title}`;
-      state.updatedAt = nowMs();
+      refreshCurrentTitle();
 
       try {
-        project = db.select().from(projects).where(eq(projects.id, projectId)).get()!;
-        const sys = composeSystemPrompt('generate_screen', projectId, undefined, { assetManifest: manifest });
+        const latestProj = db.select().from(projects).where(eq(projects.id, projectId)).get()!;
+        const sys = composeSystemPrompt('generate_screen', projectId, undefined, {
+          assetManifest: manifest,
+          fastMode,
+        });
         const prompt = GENERATE_SCREEN_PROMPT(
-          project.name,
-          project.description || '',
-          project.targetStack,
-          project.stylePreset,
-          project.prdMarkdown,
+          latestProj.name,
+          latestProj.description || '',
+          latestProj.targetStack,
+          latestProj.stylePreset,
+          latestProj.prdMarkdown,
           plan,
           item,
           item.description,
-          project.sharedLayout,
+          latestProj.sharedLayout,
+          fastMode,
         );
 
         const { clean: rawHtml } = await runChatWithContinue(cfg, {
@@ -191,7 +217,6 @@ async function runBatch(projectId: string, state: BatchState, signal: AbortSigna
             .where(eq(screens.id, cur.id))
             .run();
         } else {
-          const count = db.select().from(screens).where(eq(screens.projectId, projectId)).all().length;
           db.insert(screens)
             .values({
               id: crypto.randomUUID(),
@@ -199,7 +224,7 @@ async function runBatch(projectId: string, state: BatchState, signal: AbortSigna
               slug: item.slug,
               title: item.title,
               description: item.description || null,
-              orderIndex: count,
+              orderIndex: idx,
               htmlContent: clean,
               createdAt: nowMs(),
               updatedAt: nowMs(),
@@ -211,13 +236,38 @@ async function runBatch(projectId: string, state: BatchState, signal: AbortSigna
         step.status = 'done';
         state.completed = state.steps.filter((s) => s.status === 'done').length;
       } catch (err) {
-        if (signal.aborted) break;
+        if (signal.aborted) return;
         anyFailed = true;
         step.status = 'failed';
         step.error = String((err as Error)?.message || err).slice(0, 300);
         state.error = step.error;
       }
-      state.updatedAt = nowMs();
+      refreshCurrentTitle();
+    };
+
+    const pendingIndices = state.steps
+      .map((s, i) => (s.status === 'pending' ? i : -1))
+      .filter((i) => i >= 0);
+
+    // Stage 1: Build anchor screen sequentially when Project DNA is not yet extracted
+    project = db.select().from(projects).where(eq(projects.id, projectId)).get()!;
+    if (pendingIndices.length > 0 && !project.projectDnaHtml?.trim() && !signal.aborted) {
+      const anchorIdx = pendingIndices.shift()!;
+      await buildOneScreen(anchorIdx);
+    }
+
+    // Stage 2: Build remaining screens concurrently (worker pool)
+    if (pendingIndices.length > 0 && !signal.aborted) {
+      let cursor = 0;
+      const workerCount = Math.min(concurrency, pendingIndices.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (!signal.aborted) {
+          const pos = cursor++;
+          if (pos >= pendingIndices.length) break;
+          await buildOneScreen(pendingIndices[pos]);
+        }
+      });
+      await Promise.all(workers);
     }
 
     if (signal.aborted) {

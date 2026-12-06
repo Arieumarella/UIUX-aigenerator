@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, type CommentRow } from '../lib/api';
@@ -8,8 +8,10 @@ import { toast } from '../lib/toast';
 import type { BridgeToHost } from '../../../shared/types';
 import {
   Hammer, Lock, Loader2, Sun, Moon, Monitor, Tablet, Smartphone, Pin, MessageSquare, X,
-  ZoomIn, ZoomOut, AlertCircle,
+  ZoomIn, ZoomOut, AlertCircle, Play,
 } from 'lucide-react';
+
+const PrototypePlayerModal = lazy(() => import('../components/workspace/PrototypePlayerModal'));
 
 interface ShareOverview {
   project: {
@@ -47,6 +49,7 @@ export default function SharePage() {
   });
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [presentOpen, setPresentOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   );
@@ -297,6 +300,16 @@ export default function SharePage() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {data.screens.some((s) => s.hasHtml) && (
+            <button
+              type="button"
+              onClick={() => setPresentOpen(true)}
+              className="kf-btn-primary !px-2.5 !py-1.5 !text-xs"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span className="hidden sm:inline">Present</span>
+            </button>
+          )}
           {data.allowComments && (
             <button
               type="button"
@@ -446,6 +459,23 @@ export default function SharePage() {
           </aside>
         )}
       </div>
+
+      <Suspense fallback={null}>
+        {presentOpen && data.screens.length > 0 && (
+          <PrototypePlayerModal
+            projectName={data.project.name}
+            screens={data.screens}
+            initialScreenId={activeScreenId}
+            tokens={tokens}
+            initialDarkPreview={canvas.darkPreview}
+            allowDownloadZip={false}
+            fetchScreenHtml={(sid) =>
+              api.get<ShareScreenDetail>(`/api/share/${token}/screens/${sid}${pinParam}`).then((d) => d.htmlContent)
+            }
+            onClose={() => setPresentOpen(false)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { X, Sparkles, Loader2, Check } from 'lucide-react';
-import { api, type JobRow, type ScreenRow } from '../../lib/api';
+import { api, type ScreenRow } from '../../lib/api';
+import { waitForJob } from '../../lib/jobs';
+import { useApp } from '../../lib/store';
 import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
 import { toast } from '../../lib/toast';
 
@@ -28,36 +30,34 @@ function previewDoc(html: string, tokens: Record<string, string>, darkPreview: b
 }
 
 export default function VariationsModal({ projectId, screen, tokens, darkPreview, onApply, onClose }: Props) {
+  const fastMode = useApp((s) => s.fastMode);
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
+  const [streamTok, setStreamTok] = useState(0);
   const [applying, setApplying] = useState<string | null>(null);
   const [variations, setVariations] = useState<VariationItem[]>([]);
 
   const generate = async () => {
     setBusy(true);
+    setStreamTok(0);
     try {
       const res = await api.post<{ jobId: string }>('/api/ai/start', {
         jobType: 'generate_variations',
         projectId,
         screenId: screen.id,
-        input: { notes: notes.trim() || undefined },
+        input: { notes: notes.trim() || undefined, fastMode },
       });
-      for (let i = 0; i < 300; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        const job = await api.get<JobRow>(`/api/jobs/${res.jobId}`);
-        if (job.status === 'completed' && job.resultJson) {
-          const parsed = JSON.parse(job.resultJson) as { variations?: VariationItem[] };
-          const list = (parsed.variations || []).filter((v) => v.name && v.html);
-          if (!list.length) throw new Error('AI tidak menghasilkan variasi');
-          setVariations(list);
-          setBusy(false);
-          return;
-        }
-        if (job.status === 'failed' || job.status === 'cancelled') {
-          throw new Error(job.errorMessage || 'Gagal membuat variasi');
-        }
+      const job = await waitForJob(res.jobId, {
+        onText: (txt) => setStreamTok(Math.round(txt.length / 4)),
+      });
+      if (job.status !== 'completed' || !job.resultJson) {
+        throw new Error(job.errorMessage || 'Gagal membuat variasi');
       }
-      throw new Error('Timeout menunggu AI');
+      const parsed = JSON.parse(job.resultJson) as { variations?: VariationItem[] };
+      const list = (parsed.variations || []).filter((v) => v.name && v.html);
+      if (!list.length) throw new Error('AI tidak menghasilkan variasi');
+      setVariations(list);
+      setBusy(false);
     } catch (e) {
       toast.error((e as Error).message);
       setBusy(false);
@@ -109,7 +109,9 @@ export default function VariationsModal({ projectId, screen, tokens, darkPreview
             <div className="py-16 text-center space-y-3">
               <Loader2 className="w-8 h-8 animate-spin text-primary-600 mx-auto" />
               <p className="text-sm font-semibold text-fg">AI sedang membuat 2 variasi layout untuk "{screen.title}"…</p>
-              <p className="text-xs text-fg-muted">Proses ini membutuhkan waktu sekitar 20–60 detik.</p>
+              <p className="text-xs text-fg-muted font-mono tabular-nums">
+                {streamTok > 0 ? `Streaming output (~${streamTok} token diterima)…` : 'Menghubungkan ke AI Router…'}
+              </p>
             </div>
           ) : variations.length > 0 ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

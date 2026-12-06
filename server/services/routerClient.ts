@@ -1,6 +1,13 @@
 import type { RouterConfig } from '../../shared/types.js';
 
-export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string }
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | ChatContentPart[];
+}
 
 export interface ChatOptions {
   model: string;
@@ -46,7 +53,16 @@ async function streamChat(cfg: RouterConfig, opts: ChatOptions, model: string): 
   });
   if (!res.ok || !res.body) {
     const text = await res.text().catch(() => '');
-    throw new RouterError(res.status, `Router ${res.status}: ${text.slice(0, 300)}`);
+    const hasImage = opts.messages.some(
+      (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'),
+    );
+    const visionHint =
+      hasImage &&
+      (res.status === 400 || res.status === 422) &&
+      /image|vision|multimodal|content/i.test(text)
+        ? ' — Model yang dipilih tidak mendukung input gambar (Vision). Atur Vision Model di Pengaturan > AI Router.'
+        : '';
+    throw new RouterError(res.status, `Router ${res.status}: ${text.slice(0, 300)}${visionHint}`);
   }
   let content = '';
   let promptTokens = 0;

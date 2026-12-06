@@ -8,6 +8,8 @@ import { eq, asc, and } from 'drizzle-orm';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { ensureProjectDna, extractDna } from '../services/skillEngine.js';
 import { insertComponentHtml, replaceElementByUid, replaceSharedPart, sanitizeAiHtml } from '../services/htmlDom.js';
+import { buildPrototypeZip } from '../services/prototypeBuilder.js';
+import { extractProjectDesignTokens } from '../services/designTokens.js';
 import type { Platform, TargetStack } from '../../shared/types.js';
 
 export const projectsRoutes = new Hono();
@@ -635,4 +637,53 @@ projectsRoutes.delete('/:id/screens/:screenId/snapshots/:snapId', requireRole('a
   }
   db.delete(screenSnapshots).where(eq(screenSnapshots.id, snap.id)).run();
   return c.json({ ok: true });
+});
+
+// ---- 0-Token Clickable Prototype ZIP & Design Tokens Export ----
+projectsRoutes.get('/:id/export/prototype', async (c) => {
+  const id = c.req.param('id');
+  const project = db.select().from(projects).where(eq(projects.id, id)).get();
+  if (!project) return c.json({ error: 'Not found' }, 404);
+
+  const screenRows = listScreens(id);
+  const assetRows = db.select().from(assets).where(eq(assets.projectId, id)).all();
+  const buf = await buildPrototypeZip(project, screenRows, assetRows, UPLOADS_DIR);
+
+  const safeName =
+    project.name
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'kanvasforge';
+  c.header('Content-Type', 'application/zip');
+  c.header('Content-Disposition', `attachment; filename="${safeName}-prototype.zip"`);
+  return c.body(new Uint8Array(buf));
+});
+
+projectsRoutes.get('/:id/export/tokens', (c) => {
+  const id = c.req.param('id');
+  const project = db.select().from(projects).where(eq(projects.id, id)).get();
+  if (!project) return c.json({ error: 'Not found' }, 404);
+
+  const result = extractProjectDesignTokens(project, listScreens(id));
+  const format = c.req.query('format');
+  const download = c.req.query('download') === '1';
+
+  if (format === 'css' || format === 'tailwind-v4' || format === 'tailwind-v3' || format === 'json') {
+    const fileMap = {
+      css: { content: result.files.css, name: 'tokens.css', mime: 'text/css; charset=utf-8' },
+      'tailwind-v4': { content: result.files.tailwindV4, name: 'theme.css', mime: 'text/css; charset=utf-8' },
+      'tailwind-v3': {
+        content: result.files.tailwindV3,
+        name: 'tailwind.config.js',
+        mime: 'application/javascript; charset=utf-8',
+      },
+      json: { content: result.files.w3cJson, name: 'tokens.json', mime: 'application/json; charset=utf-8' },
+    } as const;
+    const picked = fileMap[format];
+    c.header('Content-Type', picked.mime);
+    if (download) c.header('Content-Disposition', `attachment; filename="${picked.name}"`);
+    return c.body(picked.content);
+  }
+
+  return c.json(result);
 });

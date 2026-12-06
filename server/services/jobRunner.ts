@@ -16,6 +16,11 @@ export interface JobPayload {
 }
 
 const controllers = new Map<string, AbortController>();
+const liveBuffers = new Map<string, string>();
+
+export function getLiveBuffer(id: string): string | undefined {
+  return liveBuffers.get(id);
+}
 
 export async function runChatWithContinue(
   cfg: RouterConfig,
@@ -31,9 +36,11 @@ export async function runChatWithContinue(
   let result = await chatWithFallback(cfg, opts);
 
   const truncated = (t: string) => !/[>}\]`"']\s*$/.test(t.trimEnd());
-  for (let pass = 0; pass < 3; pass++) {
-    const cut = result.finishReason === 'length' || truncated(result.content);
-    if (!cut || opts.responseJson) break;
+  for (let pass = 0; pass < 2; pass++) {
+    const cut =
+      !opts.responseJson &&
+      (result.finishReason === 'length' || (!result.finishReason && truncated(result.content)));
+    if (!cut) break;
     const follow = await chatWithFallback(cfg, {
       messages: [
         ...opts.messages,
@@ -86,13 +93,21 @@ export function createJob(jobType: JobType, projectId?: string, screenId?: strin
 async function runJob(id: string, payload?: JobPayload) {
   const controller = new AbortController();
   controllers.set(id, controller);
+  let memBuf = '';
+  let lastFlush = 0;
+  liveBuffers.set(id, '');
   const appendBuffer = (chunk: string) => {
-    const row = db.select({ b: aiJobs.streamBuffer }).from(aiJobs).where(eq(aiJobs.id, id)).get();
-    db.update(aiJobs)
-      .set({ streamBuffer: (row?.b || '') + chunk, updatedAt: nowMs() })
-      .where(eq(aiJobs.id, id))
-      .run();
+    memBuf += chunk;
+    liveBuffers.set(id, memBuf);
     bus.publish(id, chunk);
+    const now = Date.now();
+    if (now - lastFlush >= 1000) {
+      lastFlush = now;
+      db.update(aiJobs)
+        .set({ streamBuffer: memBuf, updatedAt: nowMs() })
+        .where(eq(aiJobs.id, id))
+        .run();
+    }
   };
   try {
     db.update(aiJobs).set({ status: 'running', updatedAt: nowMs() }).where(eq(aiJobs.id, id)).run();
@@ -110,6 +125,7 @@ async function runJob(id: string, payload?: JobPayload) {
     db.update(aiJobs)
       .set({
         status: 'completed',
+        streamBuffer: memBuf,
         resultJson: finalOutput,
         modelUsed: result.modelUsed,
         promptTokens: result.promptTokens,
@@ -124,6 +140,7 @@ async function runJob(id: string, payload?: JobPayload) {
     db.update(aiJobs)
       .set({
         status: aborted ? 'cancelled' : 'failed',
+        streamBuffer: memBuf,
         errorMessage: aborted ? 'Cancelled' : String((err as Error)?.message || err).slice(0, 1000),
         updatedAt: nowMs(),
       })
@@ -131,6 +148,7 @@ async function runJob(id: string, payload?: JobPayload) {
       .run();
     bus.publish(id, null);
   } finally {
+    liveBuffers.delete(id);
     controllers.delete(id);
     bus.close(id);
   }

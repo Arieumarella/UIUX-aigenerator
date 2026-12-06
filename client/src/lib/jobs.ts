@@ -1,41 +1,149 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
 import { api, type JobRow } from './api';
 
-// Poll job until terminal state; returns final job.
-export function useJobPoll(jobId: string | null, onDone: (job: JobRow) => void) {
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const onDoneRef = useRef(onDone);
-  onDoneRef.current = onDone;
-  useEffect(() => {
-    if (!jobId) return;
-    let alive = true;
-    const tick = async () => {
+const TERMINAL = new Set<JobRow['status']>(['completed', 'failed', 'cancelled']);
+
+/**
+ * Wait for an AI job to complete with near-zero latency via SSE `init`/`delta`/`done` frames,
+ * seamlessly falling back to fast polling if the SSE connection closes early.
+ */
+export function waitForJob(
+  jobId: string,
+  opts?: { onText?: (fullText: string) => void; signal?: AbortSignal },
+): Promise<JobRow> {
+  return new Promise<JobRow>((resolve, reject) => {
+    let settled = false;
+    let buf = '';
+    let es: EventSource | null = null;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+      opts?.signal?.removeEventListener('abort', onAbort);
+    };
+
+    const finishOk = (job: JobRow) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(job);
+    };
+
+    const finishErr = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      finishErr(new DOMException('Cancelled', 'AbortError'));
+    };
+
+    if (opts?.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    opts?.signal?.addEventListener('abort', onAbort);
+
+    const pollOnce = async () => {
+      if (settled) return;
       try {
         const job = await api.get<JobRow>(`/api/jobs/${jobId}`);
-        if (!alive) return;
-        if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
-          onDoneRef.current(job);
+        if (settled) return;
+        if (job.streamBuffer && job.streamBuffer.length > buf.length) {
+          buf = job.streamBuffer;
+          opts?.onText?.(buf);
+        }
+        if (TERMINAL.has(job.status)) {
+          finishOk(job);
           return;
         }
-      } catch { /* keep polling */ }
-      if (alive) timer.current = setTimeout(tick, 1500);
+      } catch {
+        // retry on transient network errors
+      }
+      if (!settled) pollTimer = setTimeout(pollOnce, 1000);
     };
-    tick();
-    return () => { alive = false; clearTimeout(timer.current); };
-  }, [jobId]);
+
+    const startFallbackPoll = (delayMs = 200) => {
+      if (settled || pollTimer) return;
+      pollTimer = setTimeout(pollOnce, delayMs);
+    };
+
+    try {
+      es = new EventSource(`/api/jobs/${jobId}/stream`);
+      es.onmessage = (ev) => {
+        if (settled) return;
+        if (ev.data === '__DONE__') {
+          es?.close();
+          es = null;
+          pollOnce();
+          return;
+        }
+        try {
+          const parsed = JSON.parse(ev.data) as { t?: 'init' | 'delta' | 'done'; d?: string } | string;
+          if (typeof parsed === 'string') {
+            buf += parsed;
+            opts?.onText?.(buf);
+            return;
+          }
+          if (parsed.t === 'init') {
+            buf = parsed.d || '';
+            opts?.onText?.(buf);
+          } else if (parsed.t === 'delta') {
+            buf += parsed.d || '';
+            opts?.onText?.(buf);
+          } else if (parsed.t === 'done') {
+            es?.close();
+            es = null;
+            pollOnce();
+          }
+        } catch {
+          // ignore malformed SSE line
+        }
+      };
+      es.onerror = () => {
+        es?.close();
+        es = null;
+        startFallbackPoll(250);
+      };
+    } catch {
+      startFallbackPoll(250);
+    }
+  });
 }
 
-// Simple SSE helper (unused for now — polling is more robust behind tunnels)
-export function useJobStream(jobId: string | null, onChunk: (buf: string) => void) {
-  const cb = useCallback(onChunk, [onChunk]);
+// React hook subscribing to active job completion + live streamed text
+export function useJobPoll(
+  jobId: string | null,
+  onDone: (job: JobRow) => void,
+  onStream?: (fullText: string) => void,
+) {
+  const onDoneRef = useRef(onDone);
+  const onStreamRef = useRef(onStream);
+  onDoneRef.current = onDone;
+  onStreamRef.current = onStream;
+
   useEffect(() => {
     if (!jobId) return;
-    const es = new EventSource(`/api/jobs/${jobId}/stream`);
-    es.onmessage = (ev) => {
-      if (ev.data === '__DONE__') { es.close(); return; }
-      cb(ev.data === '' ? '' : JSON.parse(ev.data));
-    };
-    es.onerror = () => es.close();
-    return () => es.close();
-  }, [jobId, cb]);
+    const ctrl = new AbortController();
+    waitForJob(jobId, {
+      signal: ctrl.signal,
+      onText: (txt) => onStreamRef.current?.(txt),
+    })
+      .then((job) => {
+        if (!ctrl.signal.aborted) onDoneRef.current(job);
+      })
+      .catch(() => {
+        // ignore abort
+      });
+    return () => ctrl.abort();
+  }, [jobId]);
 }

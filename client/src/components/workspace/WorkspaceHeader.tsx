@@ -1,7 +1,7 @@
 import {
   ChevronLeft, PanelLeft, PanelRight, Monitor, Tablet, Smartphone, Sun, Moon,
   Frame, FileText, Loader2, X, ZoomIn, ZoomOut, Code2, Undo2, Redo2,
-  SplitSquareHorizontal, Workflow, Columns2, LayoutGrid,
+  SplitSquareHorizontal, Workflow, Columns2, LayoutGrid, Play,
 } from 'lucide-react';
 import { useApp, useCanvas } from '../../lib/store';
 import type { ProjectFull, ScreenRow } from '../../lib/api';
@@ -20,10 +20,12 @@ interface Props {
   canUndo: boolean;
   canRedo: boolean;
   canCompare: boolean;
+  canPresent: boolean;
   onChangeViewMode: (m: WorkspaceViewMode) => void;
   onUndo: () => void;
   onRedo: () => void;
   onOpenCompare: () => void;
+  onOpenPresent: () => void;
   onBack: () => void;
   onToggleLeft: () => void;
   onToggleRight: () => void;
@@ -44,10 +46,12 @@ export default function WorkspaceHeader({
   canUndo,
   canRedo,
   canCompare,
+  canPresent,
   onChangeViewMode,
   onUndo,
   onRedo,
   onOpenCompare,
+  onOpenPresent,
   onBack,
   onToggleLeft,
   onToggleRight,
@@ -274,6 +278,18 @@ export default function WorkspaceHeader({
             title="Bandingkan Before / After dengan snapshot terakhir"
           >
             <SplitSquareHorizontal className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {canPresent && (
+          <button
+            type="button"
+            className="kf-btn-primary !px-2.5 !py-1.5 !text-xs"
+            onClick={onOpenPresent}
+            title="Putar Clickable Prototype Fullscreen (P)"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span className="hidden lg:inline">Present</span>
           </button>
         )}
 

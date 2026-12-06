@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sqlite, db } from './db/index.js';
 import { attachUser } from './middleware/auth.js';
-import { seedDefaultSkills, recoverStuckJobs } from './services/bootstrap.js';
+import { seedDefaultSkills, recoverStuckJobs, cleanupOldExports } from './services/bootstrap.js';
 import { skillsRoutes } from './routes/skills.js';
 import { authRoutes } from './routes/auth.js';
 import { settingsRoutes } from './routes/settings.js';
@@ -69,6 +69,7 @@ if (fs.existsSync(DIST)) {
 
 seedDefaultSkills();
 recoverStuckJobs();
+cleanupOldExports();
 
 const PORT = Number(process.env.PORT || 3000);
 serve({ fetch: app.fetch, port: PORT }, (info) => {

@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
+import { waitForJob } from '../lib/jobs';
+import { useApp } from '../lib/store';
 import { PLATFORMS, STACKS, STYLE_PRESETS } from '../../../shared/constants';
 import type { StarterTemplate } from '../lib/templates';
 import {
@@ -32,15 +34,6 @@ const STEP_LIST: { key: Step; label: string; num: number }[] = [
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitJob(id: string): Promise<{ status: string; resultJson: string | null; errorMessage: string | null }> {
-  for (let i = 0; i < 300; i++) {
-    await sleep(2000);
-    const job = await api.get<{ status: string; resultJson: string | null; errorMessage: string | null }>(`/api/jobs/${id}`);
-    if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') return job;
-  }
-  throw new Error('Timeout menunggu AI');
-}
-
 function PlatformCardIcon({ id }: { id: string }) {
   if (id === 'mobile') return <Smartphone className="w-4 h-4" />;
   if (id === 'desktop') return <Laptop className="w-4 h-4" />;
@@ -58,6 +51,8 @@ export default function PrdWizard({
   initialTemplate?: StarterTemplate | null;
 }) {
   const nav = useNavigate();
+  const fastMode = useApp((s) => s.fastMode);
+  const [liveTokensCount, setLiveTokensCount] = useState(0);
   const [step, setStep] = useState<Step>(initialTemplate ? 'review' : 'setup');
   const [mode, setMode] = useState<'quiz' | 'paste'>(initialTemplate ? 'paste' : initialMode);
   const [name, setName] = useState(initialTemplate?.name || '');
@@ -107,7 +102,7 @@ export default function PrdWizard({
           initialContext: `Produk: ${name || '(tanpa nama)'}\nPlatform: ${platformName}\nTech stack: ${stackName}\nIde: ${idea}`,
         },
       });
-      const job = await waitJob(res.jobId);
+      const job = await waitForJob(res.jobId);
       if (job.status !== 'completed' || !job.resultJson) {
         throw new Error(job.errorMessage || 'AI gagal menyusun pertanyaan');
       }
@@ -135,7 +130,7 @@ export default function PrdWizard({
           stack,
         },
       });
-      const job = await waitJob(res.jobId);
+      const job = await waitForJob(res.jobId);
       if (job.status !== 'completed' || !job.resultJson) {
         throw new Error(job.errorMessage || 'AI gagal membuat PRD');
       }
@@ -187,12 +182,15 @@ export default function PrdWizard({
       markStage('save', 'done');
 
       markStage('plan', 'run');
+      setLiveTokensCount(0);
       const planJob = await api.post<{ jobId: string }>('/api/ai/start', {
         jobType: 'extract_plan',
         projectId: project.id,
-        input: {},
+        input: { fastMode },
       });
-      const pj = await waitJob(planJob.jobId);
+      const pj = await waitForJob(planJob.jobId, {
+        onText: (txt) => setLiveTokensCount(Math.round(txt.length / 4)),
+      });
       if (pj.status !== 'completed' || !pj.resultJson) {
         throw new Error(pj.errorMessage || 'Gagal menyusun struktur halaman');
       }
@@ -206,13 +204,16 @@ export default function PrdWizard({
       markStage('plan', 'done');
 
       markStage('design', 'run');
+      setLiveTokensCount(0);
       const first = items[0];
       const genJob = await api.post<{ jobId: string }>('/api/ai/start', {
         jobType: 'generate_screen',
         projectId: project.id,
-        input: { slug: first.slug, plan: items, notes: first.description },
+        input: { slug: first.slug, plan: items, notes: first.description, fastMode },
       });
-      const gj = await waitJob(genJob.jobId);
+      const gj = await waitForJob(genJob.jobId, {
+        onText: (txt) => setLiveTokensCount(Math.round(txt.length / 4)),
+      });
       if (gj.status !== 'completed' || !gj.resultJson) {
         throw new Error(gj.errorMessage || 'Gagal mendesain halaman utama');
       }
@@ -612,7 +613,12 @@ export default function PrdWizard({
                   {s.status === 'run' && <Loader2 className="w-4 h-4 animate-spin text-primary-600 shrink-0" />}
                   {s.status === 'wait' && <span className="w-4 h-4 rounded-full border-2 border-line-strong shrink-0" />}
                   {s.status === 'fail' && <X className="w-4 h-4 text-red-500 shrink-0" />}
-                  <span className="font-medium text-fg">{s.label}</span>
+                  <span className="font-medium text-fg flex-1">{s.label}</span>
+                  {s.status === 'run' && liveTokensCount > 0 && (
+                    <span className="text-xs font-mono text-primary-600 dark:text-primary-400 tabular-nums">
+                      ~{liveTokensCount} tok
+                    </span>
+                  )}
                 </div>
               ))}
               {error && (

@@ -25,6 +25,7 @@ interface RouterConfig {
   patcherModel: string;
   compilerModel: string;
   fallbackModel: string;
+  visionModel?: string;
   maxTokens: number;
   temperature: number;
 }
@@ -38,6 +39,7 @@ const EMPTY: RouterConfig = {
   patcherModel: '',
   compilerModel: '',
   fallbackModel: '',
+  visionModel: '',
   maxTokens: 8192,
   temperature: 0.4,
 };
@@ -581,6 +583,7 @@ export default function SettingsPage() {
                           ['patcherModel', 'Patcher', 'Surgical patch & auto-fix'],
                           ['compilerModel', 'Compiler', 'Compile ke React/Vue/Svelte'],
                           ['fallbackModel', 'Fallback', 'Cadangan saat role gagal'],
+                          ['visionModel', 'Vision (Opsional)', 'Screenshot-to-UI (fallback: Designer)'],
                         ].map(([field, label, desc]) => (
                           <div key={field}>
                             <label className="block text-xs font-semibold text-fg mb-1">
@@ -589,7 +592,8 @@ export default function SettingsPage() {
                             <input
                               list="kf-router-models"
                               className="kf-input font-mono text-xs"
-                              value={cfg[field as keyof RouterConfig] as string}
+                              value={(cfg[field as keyof RouterConfig] as string) || ''}
+                              placeholder={field === 'visionModel' ? 'Contoh: gpt-4o / gemini-2.5-pro' : undefined}
                               onChange={(e) => set({ [field]: e.target.value } as Partial<RouterConfig>)}
                             />
                           </div>

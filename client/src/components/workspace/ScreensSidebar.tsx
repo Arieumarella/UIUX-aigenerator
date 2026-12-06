@@ -24,6 +24,7 @@ interface Props {
   mobileOpen: boolean;
   buildBusy: boolean;
   extractBusy: boolean;
+  runningSlugs?: Set<string>;
   onCloseMobile: () => void;
   onSelectScreen: (id: string) => void;
   onDuplicateScreen: (s: ScreenRow) => void;
@@ -47,6 +48,7 @@ export default function ScreensSidebar({
   mobileOpen,
   buildBusy,
   extractBusy,
+  runningSlugs,
   onCloseMobile,
   onSelectScreen,
   onDuplicateScreen,
@@ -192,10 +194,16 @@ export default function ScreensSidebar({
                   >
                     {active && <span className="absolute left-0 top-2 bottom-2 w-1 rounded-r bg-primary-600" />}
 
-                    <span
-                      title={hasHtml ? 'Sudah didesain' : 'Belum ada HTML'}
-                      className={`w-2 h-2 rounded-full shrink-0 ${hasHtml ? 'bg-emerald-500' : 'bg-amber-400'}`}
-                    />
+                    {runningSlugs?.has(s.slug) ? (
+                      <span title="AI sedang merancang screen ini…">
+                        <Loader2 className="w-3 h-3 animate-spin text-primary-500 shrink-0" />
+                      </span>
+                    ) : (
+                      <span
+                        title={hasHtml ? 'Sudah didesain' : 'Belum ada HTML'}
+                        className={`w-2 h-2 rounded-full shrink-0 ${hasHtml ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                      />
+                    )}
 
                     <div className="min-w-0 flex-1">
                       <div className={`text-xs font-semibold truncate ${active ? 'text-primary-700 dark:text-primary-400' : 'text-fg'}`}>

@@ -121,6 +121,7 @@ export interface RouterConfigRow {
   patcherModel: string;
   compilerModel: string;
   fallbackModel: string;
+  visionModel?: string;
   maxTokens: number;
   temperature: number;
 }
@@ -215,4 +216,18 @@ export interface UsageAnalyticsResponse {
     estimatedCostUsd: number;
   };
   pricing: PricingConfig;
+}
+export interface DesignTokensExportResponse {
+  projectName: string;
+  summary: {
+    colors: { name: string; value: string; source: string }[];
+    radii: { name: string; value: string }[];
+    fonts: string[];
+  };
+  files: {
+    css: string;
+    tailwindV4: string;
+    tailwindV3: string;
+    w3cJson: string;
+  };
 }

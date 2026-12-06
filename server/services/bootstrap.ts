@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { inArray } from 'drizzle-orm';
 import { db, nowMs } from '../db/index.js';
 import { skills, aiJobs } from '../db/schema.js';
@@ -33,4 +35,27 @@ export function recoverStuckJobs() {
     })
     .where(inArray(aiJobs.status, ['queued', 'running']))
     .run();
+}
+
+/** Delete temporary code-export ZIP files older than `maxAgeMs` (default 24h). */
+export function cleanupOldExports(maxAgeMs = 24 * 3600 * 1000) {
+  const exportDir = process.env.KF_EXPORT_DIR || path.join(process.env.KF_DATA_DIR || '/data', 'exports');
+  try {
+    if (!fs.existsSync(exportDir)) return;
+    const cutoff = Date.now() - maxAgeMs;
+    for (const entry of fs.readdirSync(exportDir)) {
+      if (!entry.endsWith('.zip')) continue;
+      const fp = path.join(exportDir, entry);
+      try {
+        const stat = fs.statSync(fp);
+        if (stat.isFile() && stat.mtimeMs < cutoff) {
+          fs.unlinkSync(fp);
+        }
+      } catch {
+        // ignore single-file errors
+      }
+    }
+  } catch {
+    // ignore cleanup directory errors
+  }
 }

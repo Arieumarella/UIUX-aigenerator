@@ -6,7 +6,13 @@ import { extractSharedParts } from './htmlDom.js';
 
 export function pickModelForJob(
   jobType: JobType,
-  cfg: { architectModel: string; designerModel: string; patcherModel: string; compilerModel: string },
+  cfg: {
+    architectModel: string;
+    designerModel: string;
+    patcherModel: string;
+    compilerModel: string;
+    visionModel?: string;
+  },
 ): string {
   switch (jobType) {
     case 'prd_questions':
@@ -17,6 +23,8 @@ export function pickModelForJob(
     case 'generate_state':
     case 'generate_variations':
       return cfg.designerModel;
+    case 'vision_to_ui':
+      return cfg.visionModel || cfg.designerModel;
     case 'apply_comments':
     case 'autofix':
       return cfg.patcherModel;
@@ -42,21 +50,42 @@ export function pickModelForRole(
   return map[role] || cfg.designerModel;
 }
 
+const FAST_MODE_SKILL_IDS = new Set([
+  '01-design-system-guard',
+  '03-semantic-dom-pins',
+  '05-content-asset-hygiene',
+  '06-surgical-patcher',
+  '07-framework-compiler',
+]);
+
+function pickActiveSkills(scopes: string[], disabled: Set<string>, fastMode?: boolean) {
+  return db
+    .select()
+    .from(skills)
+    .where(eq(skills.isEnabled, 1))
+    .all()
+    .filter((s) => !disabled.has(s.id))
+    .filter((s) => !fastMode || s.isSystem === 0 || FAST_MODE_SKILL_IDS.has(s.id))
+    .filter((s) => (JSON.parse(s.taskScopesJson) as string[]).some((sc) => scopes.includes(sc)));
+}
+
 // Build system prompt: role directive + DNA + enabled skills filtered by task scope
 export function composeSystemPrompt(
   jobType: JobType,
   projectId?: string,
   _screenId?: string,
-  extra?: { screenContext?: string; assetManifest?: string },
+  extra?: { screenContext?: string; assetManifest?: string; fastMode?: boolean },
 ): string {
   const scopes = SCOPE_MAP[jobType] || ['generate'];
   const parts: string[] = [`You are the KanvasForge ${ROLE_NAME[jobType] || 'AI Design'} Agent.`];
+  const disabled = new Set<string>();
+  const dnaCap = extra?.fastMode ? 2500 : 5000;
 
   if (projectId) {
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
     if (project) {
       if (project.projectDnaHtml) {
-        parts.push(`## Project DNA (canonical extracted design patterns)\n${project.projectDnaHtml.slice(0, 6000)}`);
+        parts.push(`## Project DNA (canonical extracted design patterns)\n${project.projectDnaHtml.slice(0, dnaCap)}`);
       }
       const tokens = JSON.parse(project.designTokensJson || '{}');
       if (Object.keys(tokens).length) {
@@ -64,29 +93,18 @@ export function composeSystemPrompt(
       }
       if (extra?.screenContext) parts.push(`## Context\n${extra.screenContext}`);
       if (extra?.assetManifest) parts.push(`## Asset Manifest\n${extra.assetManifest}`);
-
-      const disabled = new Set(JSON.parse(project.disabledSkillIdsJson || '[]'));
-      const enabled = db
-        .select()
-        .from(skills)
-        .where(eq(skills.isEnabled, 1))
-        .all()
-        .filter((s) => !disabled.has(s.id))
-        .filter((s) => (JSON.parse(s.taskScopesJson) as string[]).some((sc) => scopes.includes(sc)));
-      if (enabled.length) {
-        parts.push(`## Active Design Skills (MUST follow)\n${enabled.map((s) => s.content).join('\n\n')}`);
+      for (const id of JSON.parse(project.disabledSkillIdsJson || '[]') as string[]) {
+        disabled.add(id);
       }
     }
   } else {
-    const enabled = db
-      .select()
-      .from(skills)
-      .where(eq(skills.isEnabled, 1))
-      .all()
-      .filter((s) => (JSON.parse(s.taskScopesJson) as string[]).some((sc) => scopes.includes(sc)));
-    if (enabled.length) {
-      parts.push(`## Active Design Skills (MUST follow)\n${enabled.map((s) => s.content).join('\n\n')}`);
-    }
+    if (extra?.screenContext) parts.push(`## Context\n${extra.screenContext}`);
+    if (extra?.assetManifest) parts.push(`## Asset Manifest\n${extra.assetManifest}`);
+  }
+
+  const enabled = pickActiveSkills(scopes, disabled, extra?.fastMode);
+  if (enabled.length) {
+    parts.push(`## Active Design Skills (MUST follow)\n${enabled.map((s) => s.content).join('\n\n')}`);
   }
   return parts.join('\n\n');
 }
@@ -98,6 +116,7 @@ const SCOPE_MAP: Record<JobType, string[]> = {
   generate_screen: ['generate'],
   generate_state: ['generate'],
   generate_variations: ['generate'],
+  vision_to_ui: ['generate'],
   apply_comments: ['patch'],
   autofix: ['autofix', 'patch'],
   chat_edit: ['generate', 'patch'],
@@ -111,6 +130,7 @@ const ROLE_NAME: Record<JobType, string> = {
   generate_screen: 'UI Designer',
   generate_state: 'UI Designer',
   generate_variations: 'UI Variations Designer',
+  vision_to_ui: 'Vision Reference-to-UI Designer',
   apply_comments: 'Surgical Patcher',
   autofix: 'Auto-Fix Linter',
   chat_edit: 'Interactive UI Editor',

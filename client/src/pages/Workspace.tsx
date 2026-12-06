@@ -7,15 +7,15 @@ import type {
   SnapshotRow, ComponentItemRow,
 } from '../lib/api';
 import { useApp, useCanvas } from '../lib/store';
-import { useJobPoll } from '../lib/jobs';
+import { useJobPoll, waitForJob } from '../lib/jobs';
 import CanvasBoard from '../components/CanvasBoard';
 import WorkspaceHeader, { type WorkspaceViewMode } from '../components/workspace/WorkspaceHeader';
 import ScreensSidebar from '../components/workspace/ScreensSidebar';
 import InspectorPanel, { type RightTab } from '../components/workspace/InspectorPanel';
 import AddScreenModal from '../components/workspace/AddScreenModal';
 import { toast } from '../lib/toast';
-import type { BridgeToHost, ScreenPlanItem } from '../../../shared/types';
-import { Sparkles, Plus, Wand2, Loader2, Layers, ListFilter, X } from 'lucide-react';
+import type { BridgeToHost, InspectElementInfo, ScreenPlanItem } from '../../../shared/types';
+import { Sparkles, Plus, Wand2, Loader2, Layers, ListFilter, X, Camera } from 'lucide-react';
 
 const PrdDrawerModal = lazy(() => import('../components/workspace/PrdDrawerModal'));
 const CodeEditorModal = lazy(() => import('../components/workspace/CodeEditorModal'));
@@ -23,12 +23,17 @@ const FlowMapBoard = lazy(() => import('../components/workspace/FlowMapBoard'));
 const CompareBoard = lazy(() => import('../components/workspace/CompareBoard'));
 const DiffCompareModal = lazy(() => import('../components/workspace/DiffCompareModal'));
 const VariationsModal = lazy(() => import('../components/workspace/VariationsModal'));
+const PrototypePlayerModal = lazy(() => import('../components/workspace/PrototypePlayerModal'));
+const DesignTokensModal = lazy(() => import('../components/workspace/DesignTokensModal'));
+const VisionModal = lazy(() => import('../components/workspace/VisionModal'));
+const StreamingPreviewBoard = lazy(() => import('../components/workspace/StreamingPreviewBoard'));
 
 export default function Workspace() {
   const { projectId } = useParams<{ projectId: string }>();
   const nav = useNavigate();
   const qc = useQueryClient();
   const user = useApp((s) => s.user);
+  const fastMode = useApp((s) => s.fastMode);
   const canvas = useCanvas();
 
   const canEdit = !user || user.role === 'admin' || user.role === 'editor';
@@ -49,10 +54,14 @@ export default function Workspace() {
     yPct: number;
   } | null>(null);
   const [directEdit, setDirectEdit] = useState<{ uid: string; tag: string; snippet: string } | null>(null);
+  const [inspectedEl, setInspectedEl] = useState<InspectElementInfo | null>(null);
   const [addScreenOpen, setAddScreenOpen] = useState(false);
   const [prdOpen, setPrdOpen] = useState(false);
   const [codeOpen, setCodeOpen] = useState(false);
   const [variationsOpen, setVariationsOpen] = useState(false);
+  const [presentOpen, setPresentOpen] = useState(false);
+  const [tokensOpen, setTokensOpen] = useState(false);
+  const [visionOpen, setVisionOpen] = useState(false);
   const [diffSnapshot, setDiffSnapshot] = useState<SnapshotRow | null>(null);
   const [liveTokens, setLiveTokens] = useState<Record<string, string> | null>(null);
   const [navSlugs, setNavSlugs] = useState<string[]>([]);
@@ -113,7 +122,7 @@ export default function Workspace() {
     if (prevBatchStatus.current === 'running' && batchState.status === 'completed') {
       qc.invalidateQueries({ queryKey: ['screens', projectId] });
       qc.invalidateQueries({ queryKey: ['project', projectId] });
-      toast.success('Semua halaman dari PRD selesai dirancang');
+      toast.success('Semua halaman selesai dirancang');
     }
     if (prevBatchStatus.current === 'running' && batchState.status === 'failed') {
       qc.invalidateQueries({ queryKey: ['screens', projectId] });
@@ -132,6 +141,7 @@ export default function Workspace() {
 
   useEffect(() => {
     setNavSlugs([]);
+    setInspectedEl(null);
   }, [activeScreen?.id]);
 
   const tokens = useMemo(() => {
@@ -202,6 +212,11 @@ export default function Workspace() {
         setTab('edit');
         setRightOpen(true);
       }
+      if (msg.type === 'KF_INSPECT_ELEMENT' && 'info' in msg) {
+        setInspectedEl(msg.info);
+        setTab('inspect');
+        setRightOpen(true);
+      }
       if (msg.type === 'KF_INLINE_TEXT_COMMIT' && 'uid' in msg && canEdit && activeScreen) {
         api
           .post(`/api/projects/${projectId}/screens/${activeScreen.id}/patch-element`, {
@@ -224,77 +239,100 @@ export default function Workspace() {
     [activeScreen, screens, projectId, canEdit, qc],
   );
 
-  // ---- AI job streaming & polling ----
+  // ---- AI job streaming & instant SSE wait ----
   const [activeJob, setActiveJob] = useState<string | null>(null);
+  const [pollOnlyJobId, setPollOnlyJobId] = useState<string | null>(null);
+  const [streamingJob, setStreamingJob] = useState<{
+    id: string;
+    jobType: string;
+    title: string;
+    startedAt: number;
+  } | null>(null);
   const [jobDone, setJobDone] = useState<JobRow | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
-  useJobPoll(activeJob, (job) => {
-    setJobDone(job);
-    setActiveJob(null);
-    qc.invalidateQueries({ queryKey: ['screens', projectId] });
-  });
+  useJobPoll(
+    pollOnlyJobId,
+    (job) => {
+      setJobDone(job);
+      setActiveJob(null);
+      setPollOnlyJobId(null);
+      setStreamingJob(null);
+      qc.invalidateQueries({ queryKey: ['screens', projectId] });
+    },
+    setJobStream,
+  );
 
-  useEffect(() => {
-    if (!activeJob) return;
-    setJobStream('Menunggu AI…');
-    const es = new EventSource(`/api/jobs/${activeJob}/stream`);
-    es.onmessage = (ev) => {
-      if (ev.data === '__DONE__') {
-        es.close();
-        return;
+  const runAndWait = async (
+    jobType: string,
+    title: string,
+    input: Record<string, unknown>,
+    screenIdOverride?: string,
+  ): Promise<JobRow> => {
+    streamAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    streamAbortRef.current = ctrl;
+    setJobDone(null);
+    setJobStream('');
+    setTab('ai');
+    setRightOpen(true);
+
+    const res = await api.post<{ jobId: string }>('/api/ai/start', {
+      jobType,
+      projectId,
+      screenId: screenIdOverride,
+      input: { ...input, fastMode },
+    });
+    setActiveJob(res.jobId);
+    setStreamingJob({ id: res.jobId, jobType, title, startedAt: Date.now() });
+    try {
+      const job = await waitForJob(res.jobId, {
+        signal: ctrl.signal,
+        onText: setJobStream,
+      });
+      setJobDone(job);
+      if (job.status === 'failed' || job.status === 'cancelled' || !job.resultJson) {
+        throw new Error(job.errorMessage || 'AI gagal');
       }
-      setJobStream(ev.data === '' ? '' : JSON.parse(ev.data));
-    };
-    es.onerror = () => es.close();
-    return () => es.close();
-  }, [activeJob]);
+      return job;
+    } finally {
+      setActiveJob(null);
+      setStreamingJob(null);
+    }
+  };
 
   const startJob = async (jobType: string, input: Record<string, unknown>) => {
     setJobDone(null);
+    setJobStream('');
     setTab('ai');
     setRightOpen(true);
     const res = await api.post<{ jobId: string }>('/api/ai/start', {
       jobType,
       projectId,
       screenId: activeScreen?.id,
-      input,
+      input: { ...input, fastMode },
     });
     setActiveJob(res.jobId);
+    setPollOnlyJobId(res.jobId);
+    setStreamingJob({ id: res.jobId, jobType, title: activeScreen?.title || project?.name || 'AI Job', startedAt: Date.now() });
     return res.jobId;
   };
 
   const cancelJob = async () => {
-    if (!activeJob) return;
-    await api.post(`/api/jobs/${activeJob}/cancel`);
+    const id = activeJob || streamingJob?.id;
+    if (!id) return;
+    streamAbortRef.current?.abort();
+    await api.post(`/api/jobs/${id}/cancel`).catch(() => {});
     setActiveJob(null);
+    setPollOnlyJobId(null);
+    setStreamingJob(null);
     toast.info('Permintaan pembatalan dikirim');
   };
 
-  const pollJob = async (jobId: string) => {
-    for (let i = 0; i < 300; i++) {
-      await new Promise((r) => setTimeout(r, 2000));
-      const job = await api.get<JobRow>(`/api/jobs/${jobId}`);
-      if (job.status === 'completed' && job.resultJson) return job;
-      if (job.status === 'failed' || job.status === 'cancelled') {
-        throw new Error(job.errorMessage || 'AI gagal');
-      }
-    }
-    throw new Error('Timeout menunggu AI');
-  };
-
   const designFor = async (slug: string, title: string, description: string, plan: ScreenPlanItem[]) => {
-    setTab('ai');
-    setJobStream(`Merancang ${title}…`);
     const target = plan.find((p) => p.slug === slug) || { slug, title, description };
     const fullPlan = [target, ...plan.filter((p) => p.slug !== slug)];
-    const res = await api.post<{ jobId: string }>('/api/ai/start', {
-      jobType: 'generate_screen',
-      projectId,
-      input: { slug, plan: fullPlan, notes: description },
-    });
-    setActiveJob(res.jobId);
-    const job = await pollJob(res.jobId);
-    setActiveJob(null);
+    const job = await runAndWait('generate_screen', title, { slug, plan: fullPlan, notes: description });
     return job.resultJson!.trim();
   };
 
@@ -345,8 +383,7 @@ export default function Workspace() {
 
   const extractPlan = useMutation({
     mutationFn: async () => {
-      const jobId = await startJob('extract_plan', {});
-      const job = await pollJob(jobId);
+      const job = await runAndWait('extract_plan', 'Sitemap PRD', {});
       const plan = JSON.parse(job.resultJson!) as { screens: ScreenPlanItem[]; shared_layout?: string };
       await api.put(`/api/projects/${projectId}`, {
         sitemapJson: JSON.stringify(plan.screens),
@@ -358,7 +395,9 @@ export default function Workspace() {
       qc.invalidateQueries({ queryKey: ['project', projectId] });
       toast.success('Sitemap berhasil diekstrak dari PRD');
     },
-    onError: (e: Error) => toast.error(`Extract plan gagal: ${e.message}`),
+    onError: (e: Error) => {
+      if (e.name !== 'AbortError') toast.error(`Extract plan gagal: ${e.message}`);
+    },
   });
 
   const generateScreen = useMutation({
@@ -441,17 +480,12 @@ export default function Workspace() {
   const generateState = async (stateName: string, description: string) => {
     if (!activeScreen) return;
     try {
-      setJobDone(null);
-      setJobStream(`Membuat state ${stateName}…`);
-      const res = await api.post<{ jobId: string }>('/api/ai/start', {
-        jobType: 'generate_state',
-        projectId,
-        screenId: activeScreen.id,
-        input: { stateName, description },
-      });
-      setActiveJob(res.jobId);
-      const job = await pollJob(res.jobId);
-      setActiveJob(null);
+      const job = await runAndWait(
+        'generate_state',
+        `${activeScreen.title} (${stateName})`,
+        { stateName, description },
+        activeScreen.id,
+      );
       const nextStates = { ...activeStatesMap, [stateName]: job.resultJson!.trim() };
       await api.put(`/api/projects/${projectId}/screens/${activeScreen.id}`, {
         statesJson: JSON.stringify(nextStates),
@@ -460,40 +494,46 @@ export default function Workspace() {
       qc.invalidateQueries({ queryKey: ['screens', projectId] });
       toast.success(`State "${stateName}" berhasil dibuat`);
     } catch (e) {
-      setActiveJob(null);
-      toast.error(`Gagal membuat state: ${(e as Error).message}`);
+      if ((e as Error).name !== 'AbortError') toast.error(`Gagal membuat state: ${(e as Error).message}`);
     }
   };
 
   const sendChat = async (instruction: string) => {
     if (!activeScreen) return;
     try {
-      setJobDone(null);
-      setJobStream('AI Chat memproses instruksi…');
-      const res = await api.post<{ jobId: string }>('/api/ai/start', {
-        jobType: 'chat_edit',
-        projectId,
-        screenId: activeScreen.id,
-        input: { instruction },
-      });
-      setActiveJob(res.jobId);
-      const job = await pollJob(res.jobId);
-      setActiveJob(null);
-      const applied = await api.post<{ ok: boolean; reply: string }>('/api/ai/apply-chat', {
+      const job = await runAndWait('chat_edit', activeScreen.title, { instruction }, activeScreen.id);
+      const applied = await api.post<{
+        ok: boolean;
+        reply: string;
+        createdScreens?: { id: string; slug: string; title: string; hasHtml: boolean }[];
+        batchStarted?: boolean;
+      }>('/api/ai/apply-chat', {
         projectId,
         screenId: activeScreen.id,
         jobId: job.id,
         userPrompt: instruction,
+        fastMode,
       });
       canvas.setActiveStateName(null);
-      qc.invalidateQueries({ queryKey: ['screens', projectId] });
-      qc.invalidateQueries({ queryKey: ['snaps', activeScreen.id] });
-      qc.invalidateQueries({ queryKey: ['screen-messages', activeScreen.id] });
-      qc.invalidateQueries({ queryKey: ['project', projectId] });
-      toast.success(applied.reply || 'Desain diperbarui lewat AI Chat');
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['screens', projectId] }),
+        qc.invalidateQueries({ queryKey: ['snaps', activeScreen.id] }),
+        qc.invalidateQueries({ queryKey: ['screen-messages', activeScreen.id] }),
+        qc.invalidateQueries({ queryKey: ['project', projectId] }),
+      ]);
+      if (applied.batchStarted) {
+        await refetchBatch();
+        toast.success(
+          `${applied.createdScreens?.length || 1} screen baru ditambahkan ke daftar & sedang dirancang paralel…`,
+        );
+      } else if (applied.createdScreens?.length) {
+        canvas.setActiveScreen(applied.createdScreens[0].id);
+        toast.success(applied.reply || `${applied.createdScreens.length} screen baru berhasil ditambahkan`);
+      } else {
+        toast.success(applied.reply || 'Desain diperbarui lewat AI Chat');
+      }
     } catch (e) {
-      setActiveJob(null);
-      toast.error(`Chat AI gagal: ${(e as Error).message}`);
+      if ((e as Error).name !== 'AbortError') toast.error(`Chat AI gagal: ${(e as Error).message}`);
       throw e;
     }
   };
@@ -568,9 +608,9 @@ export default function Workspace() {
 
   const startBatchBuild = async () => {
     try {
-      await api.post(`/api/ai/batch/${projectId}/start`);
+      await api.post(`/api/ai/batch/${projectId}/start`, { fastMode });
       await refetchBatch();
-      toast.info('Desain semua halaman berjalan di server');
+      toast.info('Desain semua halaman berjalan paralel di server');
     } catch (e) {
       toast.error(`Gagal memulai batch: ${(e as Error).message}`);
     }
@@ -655,7 +695,9 @@ export default function Workspace() {
       if (k === 'v') canvas.setMode('preview');
       else if (k === 'c') canvas.setMode('annotate');
       else if (k === 'e' && canEdit) canvas.setMode('direct-edit');
+      else if (k === 'i') canvas.setMode('inspect');
       else if (k === 'h') canvas.setMode('pan');
+      else if (k === 'p' && screens?.some((s) => s.htmlContent?.trim())) setPresentOpen(true);
       else if (k === '1') canvas.setViewport('desktop');
       else if (k === '2') canvas.setViewport('tablet');
       else if (k === '3') canvas.setViewport('mobile');
@@ -663,10 +705,20 @@ export default function Workspace() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canvas.zoom, canEdit, handleUndo, handleRedo]);
+  }, [canvas.zoom, canEdit, handleUndo, handleRedo, screens]);
 
   const commentsForScreen = (comments || []).filter((c) => c.screenId === activeScreen?.id);
   const batchBusy = batchState?.status === 'running';
+  const runningSlugs = useMemo(
+    () =>
+      new Set(
+        batchState?.status === 'running'
+          ? batchState.steps.filter((s) => s.status === 'running').map((s) => s.slug)
+          : [],
+      ),
+    [batchState],
+  );
+  const canPresent = !!(screens && screens.some((s) => s.htmlContent?.trim()));
 
   if (!project) {
     return (
@@ -691,10 +743,12 @@ export default function Workspace() {
         canUndo={canUndo}
         canRedo={canRedo}
         canCompare={!!(snapshots && snapshots.length > 0)}
+        canPresent={canPresent}
         onChangeViewMode={setViewMode}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onOpenCompare={() => snapshots?.[0] && setDiffSnapshot(snapshots[0])}
+        onOpenPresent={() => setPresentOpen(true)}
         onBack={() => nav('/dashboard')}
         onToggleLeft={() => {
           if (window.innerWidth < 768) setMobileScreensOpen((v) => !v);
@@ -741,6 +795,7 @@ export default function Workspace() {
             mobileOpen={mobileScreensOpen}
             buildBusy={batchBusy || fillScreen.isPending}
             extractBusy={extractPlan.isPending}
+            runningSlugs={runningSlugs}
             onCloseMobile={() => setMobileScreensOpen(false)}
             onSelectScreen={(id) => canvas.setActiveScreen(id)}
             onDuplicateScreen={(s) => duplicateScreen.mutate(s)}
@@ -805,11 +860,35 @@ export default function Workspace() {
               </div>
               <p className="text-[10px] font-mono text-fg-subtle mt-1.5 tabular-nums">
                 {batchState.completed}/{batchState.total || '?'} layar selesai
+                {(() => {
+                  const runningCount = batchState.steps.filter((s) => s.status === 'running').length;
+                  return runningCount > 1 ? ` · ${runningCount} paralel` : '';
+                })()}
               </p>
             </div>
           )}
 
-          {viewMode === 'flow' ? (
+          {viewMode === 'canvas' &&
+          streamingJob &&
+          (streamingJob.jobType === 'generate_screen' || streamingJob.jobType === 'generate_state') ? (
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center">
+                  <Loader2 className="w-6 h-6 animate-spin text-primary-600" />
+                </div>
+              }
+            >
+              <StreamingPreviewBoard
+                screenTitle={streamingJob.title}
+                rawStream={jobStream}
+                startedAt={streamingJob.startedAt}
+                tokens={tokens}
+                darkPreview={canvas.darkPreview}
+                viewport={canvas.viewport}
+                onCancel={cancelJob}
+              />
+            </Suspense>
+          ) : viewMode === 'flow' ? (
             <Suspense fallback={<div className="flex-1 flex items-center justify-center"><Loader2 className="w-6 h-6 animate-spin text-primary-600" /></div>}>
               <FlowMapBoard
                 screens={screens || []}
@@ -905,6 +984,14 @@ export default function Workspace() {
                           <Wand2 className="w-4 h-4" /> Desain Semua Halaman dari PRD
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="kf-btn-outline w-full"
+                        disabled={fillScreen.isPending || batchBusy}
+                        onClick={() => setVisionOpen(true)}
+                      >
+                        <Camera className="w-4 h-4" /> Dari Screenshot (Vision AI)
+                      </button>
                     </div>
                   )}
                   {jobStream && <p className="text-xs text-primary-600 dark:text-primary-400 font-medium">{jobStream}</p>}
@@ -933,6 +1020,9 @@ export default function Workspace() {
                         Buat Semua dari PRD
                       </button>
                     )}
+                    <button type="button" className="kf-btn-outline" onClick={() => setVisionOpen(true)}>
+                      <Camera className="w-4 h-4" /> Screenshot → UI
+                    </button>
                     <button type="button" className="kf-btn-outline" onClick={() => setAddScreenOpen(true)}>
                       <Plus className="w-4 h-4" /> Tambah Manual
                     </button>
@@ -960,11 +1050,15 @@ export default function Workspace() {
           pendingPin={pendingPin}
           clearPin={() => setPendingPin(null)}
           directEdit={directEdit}
+          inspectedElement={inspectedEl}
           startJob={startJob}
           regenerateScreen={regenerateScreen}
           generateState={generateState}
           onSendChat={sendChat}
           onOpenVariations={() => setVariationsOpen(true)}
+          onOpenVision={() => setVisionOpen(true)}
+          onOpenTokensExport={() => setTokensOpen(true)}
+          onOpenPresent={() => setPresentOpen(true)}
           onOpenDiff={(snap) => setDiffSnapshot(snap)}
           onInsertComponent={insertComponent}
           activeJob={activeJob}
@@ -982,13 +1076,21 @@ export default function Workspace() {
           existing={screens || []}
           onGenerate={(item) => generateScreen.mutate(item)}
           onManual={(slug, title) => addManualScreen.mutate({ slug, title })}
+          onOpenVision={() => setVisionOpen(true)}
           onClose={() => setAddScreenOpen(false)}
           busy={generateScreen.isPending}
         />
       )}
 
       <Suspense fallback={null}>
-        {prdOpen && <PrdDrawerModal project={project} onLiveTokens={setLiveTokens} onClose={() => setPrdOpen(false)} />}
+        {prdOpen && (
+          <PrdDrawerModal
+            project={project}
+            onLiveTokens={setLiveTokens}
+            onOpenTokensExport={() => setTokensOpen(true)}
+            onClose={() => setPrdOpen(false)}
+          />
+        )}
         {codeOpen && activeScreen && (
           <CodeEditorModal projectId={project.id} screen={activeScreen} onClose={() => setCodeOpen(false)} />
         )}
@@ -1012,6 +1114,28 @@ export default function Workspace() {
             canEdit={canEdit}
             onRestore={restoreSnapshot}
             onClose={() => setDiffSnapshot(null)}
+          />
+        )}
+        {presentOpen && screens && screens.length > 0 && (
+          <PrototypePlayerModal
+            projectId={project.id}
+            projectName={project.name}
+            screens={screens}
+            initialScreenId={activeScreen?.id}
+            tokens={tokens}
+            initialDarkPreview={canvas.darkPreview}
+            allowDownloadZip={true}
+            onClose={() => setPresentOpen(false)}
+          />
+        )}
+        {tokensOpen && <DesignTokensModal projectId={project.id} onClose={() => setTokensOpen(false)} />}
+        {visionOpen && canEdit && (
+          <VisionModal
+            projectId={project.id}
+            activeScreen={activeScreen}
+            assets={assets || []}
+            onSuccessScreen={(id) => canvas.setActiveScreen(id)}
+            onClose={() => setVisionOpen(false)}
           />
         )}
       </Suspense>

@@ -8,6 +8,7 @@ import { toast } from '../../lib/toast';
 interface Props {
   project: ProjectFull;
   onLiveTokens?: (tokens: Record<string, string> | null) => void;
+  onOpenTokensExport?: () => void;
   onClose: () => void;
 }
 
@@ -81,7 +82,7 @@ const PALETTE_PRESETS: { name: string; tokens: Record<string, string> }[] = [
   },
 ];
 
-export default function PrdDrawerModal({ project, onLiveTokens, onClose }: Props) {
+export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExport, onClose }: Props) {
   const qc = useQueryClient();
   const initialTokens = (() => {
     try {
@@ -262,21 +263,35 @@ export default function PrdDrawerModal({ project, onLiveTokens, onClose }: Props
 
           {tab === 'tokens' && (
             <div className="space-y-5">
-              <div>
-                <p className="kf-label">Preset Palet Cepat (Live Preview di Canvas)</p>
-                <div className="flex flex-wrap gap-2">
-                  {PALETTE_PRESETS.map((p) => (
-                    <button
-                      key={p.name}
-                      type="button"
-                      onClick={() => updateTokens({ ...tokensDraft, ...p.tokens })}
-                      className="kf-btn-outline !py-1.5 !px-3 !text-xs"
-                    >
-                      <span className="w-3 h-3 rounded-full" style={{ backgroundColor: p.tokens['--color-primary'] }} />
-                      {p.name}
-                    </button>
-                  ))}
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="flex-1 min-w-0">
+                  <p className="kf-label">Preset Palet Cepat (Live Preview di Canvas)</p>
+                  <div className="flex flex-wrap gap-2">
+                    {PALETTE_PRESETS.map((p) => (
+                      <button
+                        key={p.name}
+                        type="button"
+                        onClick={() => updateTokens({ ...tokensDraft, ...p.tokens })}
+                        className="kf-btn-outline !py-1.5 !px-3 !text-xs"
+                      >
+                        <span className="w-3 h-3 rounded-full" style={{ backgroundColor: p.tokens['--color-primary'] }} />
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+                {onOpenTokensExport && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClose();
+                      onOpenTokensExport();
+                    }}
+                    className="kf-btn-primary !py-1.5 !px-3 !text-xs shrink-0"
+                  >
+                    Export Tokens (CSS / Tailwind / JSON)
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Pin as PinIcon, Eye, MousePointerClick, Hand, RefreshCw, CheckCircle2, AlertTriangle,
+  Pin as PinIcon, Eye, MousePointerClick, Hand, RefreshCw, CheckCircle2, AlertTriangle, ScanSearch,
 } from 'lucide-react';
 import { useCanvas, VIEWPORT_WIDTH, type CanvasMode } from '../lib/store';
 import { CANVAS_BRIDGE } from '../canvas/bridgeScript';
@@ -24,6 +24,7 @@ const MODE_ITEMS: { id: CanvasMode; label: string; shortcut: string; icon: typeo
   { id: 'preview', label: 'Preview', shortcut: 'V', icon: Eye, title: 'Mode Preview — klik link navigasi antar layar (V)' },
   { id: 'annotate', label: 'Pin', shortcut: 'C', icon: PinIcon, title: 'Mode Annotate — klik elemen untuk pin komentar AI (C)' },
   { id: 'direct-edit', label: 'Edit', shortcut: 'E', icon: MousePointerClick, title: 'Mode Direct Edit — edit teks/style 0 token (E)' },
+  { id: 'inspect', label: 'Dev', shortcut: 'I', icon: ScanSearch, title: 'Mode Dev Inspect — ukuran, jarak, padding & copy kode (I)' },
   { id: 'pan', label: 'Geser', shortcut: 'H', icon: Hand, title: 'Mode Geser — drag kanvas atau tahan Space (H)' },
 ];
 
@@ -71,6 +72,7 @@ export default function CanvasBoard({
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; min-height: 100%; }
 body[data-kf-mode="annotate"] *, body[data-kf-mode="direct-edit"] * { cursor: crosshair !important; }
+body[data-kf-mode="inspect"] * { cursor: default !important; }
 body[data-kf-mode="annotate"] [data-uid]:hover, body[data-kf-mode="direct-edit"] [data-uid]:hover {
   outline: 2px dashed rgba(99,102,241,.8) !important; outline-offset: 2px;
 }

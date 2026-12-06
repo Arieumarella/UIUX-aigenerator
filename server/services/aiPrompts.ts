@@ -75,6 +75,7 @@ export function GENERATE_SCREEN_PROMPT(
   item: ScreenPlanItem,
   notes?: string,
   sharedLayout?: string,
+  fastMode?: boolean,
 ): string {
   return `Generate the COMPLETE production-grade UI for one screen.
 
@@ -87,7 +88,7 @@ SITEMAP (all screens; link between them via data-nav to these slugs):
 ${siblings.map((s) => `- ${s.slug}: ${s.title}`).join('\n')}
 
 PRD EXCERPT (relevant requirements):
-${prd.slice(0, 14000)}
+${prd.slice(0, fastMode ? 2200 : 4500)}
 
 SCREEN TO GENERATE: "${item.title}" (slug: ${item.slug})
 SPEC: ${item.description}
@@ -100,7 +101,8 @@ Requirements:
 4. Every visual section/card/button gets a unique descriptive data-uid. Reused shell parts get data-shared-part.
 5. Icons: <i data-lucide="icon-name" class="w-5 h-5"></i> with valid Lucide names.
 6. Responsive: no horizontal overflow at 390px; desktop grid layout for data views.
-7. Use ONLY the project design tokens (CSS vars / Tailwind config provided in system prompt) for colors, radius, shadows.`;
+7. Use ONLY the project design tokens (CSS vars / Tailwind config provided in system prompt) for colors, radius, shadows.
+8. Keep markup clean and concise — avoid redundant nested wrappers or oversized inline SVGs so rendering stays fast.`;
 }
 
 export function GENERATE_STATE_PROMPT(title: string, html: string, stateName: string, description: string): string {
@@ -118,7 +120,7 @@ export function APPLY_COMMENTS_PROMPT(
   title: string,
   html: string,
   openComments: { targetUid: string; instruction: string; elementTag: string | null; elementSnippet: string | null }[],
-  manifest: string,
+  manifest = '',
 ): string {
   return `Apply surgical UI edits to screen "${title}" based on pinned design-review comments.
 
@@ -157,15 +159,26 @@ export function CHAT_EDIT_PROMPT(
   title: string,
   slug: string,
   html: string,
-  sitemap: ScreenPlanItem[],
+  existingScreens: (ScreenPlanItem & { hasHtml?: boolean })[],
   history: { role: string; content: string }[],
   instruction: string,
-  manifest: string,
+  manifest = '',
 ): string {
-  return `Update screen "${title}" (slug: ${slug}) according to the user's iterative design prompt.
+  const inventory = existingScreens.length
+    ? existingScreens
+        .map(
+          (s) =>
+            `- ${s.slug}: "${s.title}" [${s.hasHtml ? 'designed' : 'planned'}]${
+              s.description ? ` — ${s.description.slice(0, 140)}` : ''
+            }`,
+        )
+        .join('\n')
+    : `(single screen: ${slug})`;
 
-SITEMAP SLUGS (use data-nav for navigation links):
-${sitemap.map((s) => `- ${s.slug}: ${s.title}`).join('\n') || '(single screen)'}
+  return `Update screen "${title}" (slug: ${slug}) OR create new screens for this project according to the user's instruction.
+
+EXISTING PROJECT SCREENS (all slugs already present; connect links via data-nav="<slug>"):
+${inventory}
 ${manifest ? `\nUPLOADED ASSETS:\n${manifest}\n` : ''}
 RECENT CONVERSATION:
 ${history.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n') || '(none)'}
@@ -173,16 +186,21 @@ ${history.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n') || '(no
 USER INSTRUCTION:
 ${instruction}
 
-CURRENT HTML:
-${html.slice(0, 26000)}
+CURRENT SCREEN HTML (${slug}):
+${(html || '(empty screen)').slice(0, 26000)}
 
 Decision rules:
-- If the request modifies only 1-3 specific existing elements with data-uid, return mode="patches" with targeted replace_outer_html patches.
-- If the request restructures layout, adds a new major section, or changes overall page design, return mode="full_html" with the complete updated <body> inner HTML (preserving data-uid, data-shared-part, data-nav, and Lucide <i data-lucide="...">).
-- Always reply in the same language as the user's instruction.
+1. mode="patches": use when modifying 1-3 specific existing elements on the current screen (targeted replace_outer_html patches).
+2. mode="full_html": use when restructuring or redesigning the current screen's overall layout or adding a section to the current screen (preserving data-uid, data-shared-part, data-nav, and Lucide <i data-lucide="...">).
+3. mode="add_screens": use WHENEVER the user asks to add, create, or generate one or more NEW screens/pages (e.g., admin/backend management screens for existing public pages, login/auth, detail views, settings, CRUD panels).
+   - Put each new screen in "new_screens": [{"slug":"unique-kebab-case","title":"Display Title","description":"detailed UI sections, tables, forms & features tailored to existing screens"}].
+   - NEVER reuse a slug that is already listed in EXISTING PROJECT SCREENS.
+   - When adding 2 or more screens, OMIT "html" in "new_screens" (give rich "description" instead so our parallel designer builds all screens fast); only optionally include "html" when adding a single screen.
+   - You may ALSO include "patches" for the current screen in the same JSON if you want to link to the new screen(s) via data-nav.
+4. Never claim in "reply" that you created new screens unless they are actually present in "new_screens". Always reply in the same language as the user's instruction.
 
 Return STRICT JSON only:
-{"mode":"patches"|"full_html","reply":"concise explanation of what changed","patches":[{"target_uid":"...","action":"replace_outer_html","html":"...","summary":"..."}],"html":"full body inner HTML when mode is full_html"}`;
+{"mode":"patches"|"full_html"|"add_screens","reply":"concise explanation of what changed or screens added","patches":[{"target_uid":"...","action":"replace_outer_html","html":"...","summary":"..."}],"html":"full body inner HTML when mode is full_html","new_screens":[{"slug":"admin-dashboard","title":"Admin Dashboard","description":"..."}]}`;
 }
 
 export function VARIATIONS_PROMPT(
@@ -205,6 +223,39 @@ Rules:
 
 Return STRICT JSON only:
 {"variations":[{"name":"Short Direction Name","rationale":"1-2 sentences explaining the UX trade-off","html":"<full body inner HTML>"}]}`;
+}
+
+export function VISION_TO_UI_PROMPT(
+  projectName: string,
+  stylePreset: string,
+  sitemap: ScreenPlanItem[],
+  title: string,
+  slug: string,
+  instructions?: string,
+  fidelityMode: 'adapt_brand' | 'faithful' = 'adapt_brand',
+  sharedLayout?: string,
+): string {
+  const modeRule =
+    fidelityMode === 'faithful'
+      ? 'Mirror the reference image layout, hierarchy, visual density, spacing, and palette closely while writing clean, semantic Tailwind HTML.'
+      : `Preserve the structural layout and UX composition of the reference image, but adapt colors, styling, typography, and domain copy to match project "${projectName}" (preset: ${stylePreset}) and its Design Tokens.`;
+  return `Convert the attached UI screenshot / wireframe reference into complete, responsive, production-grade KanvasForge UI HTML.
+
+PROJECT: ${projectName} (style preset: ${stylePreset})
+TARGET SCREEN: "${title}" (slug: ${slug})
+SHARED LAYOUT SPEC: ${sharedLayout?.trim() || 'consistent navbar/sidebar/footer'}
+FIDELITY MODE: ${modeRule}
+
+SITEMAP SLUGS (connect navigation elements via data-nav="<slug>"):
+${sitemap.map((s) => `- ${s.slug}: ${s.title}`).join('\n') || `- ${slug}: ${title}`}
+${instructions?.trim() ? `\nADDITIONAL USER INSTRUCTIONS:\n${instructions.trim()}\n` : ''}
+Requirements:
+1. Output ONLY the <body> inner HTML (no <html>, no <head>, no markdown code fences, no explanations).
+2. Reconstruct all visible sections, navigation bars, cards, tables, forms, buttons, and stats accurately using responsive Tailwind CSS utilities.
+3. Add unique descriptive data-uid="..." attributes to every meaningful section, card, heading, image, and button; add data-shared-part="..." on top navbar / sidebar / footer shells; add data-nav="<slug>" on links/buttons.
+4. Use <i data-lucide="icon-name" class="w-5 h-5"></i> for icons with valid Lucide icon names.
+5. Never output scripts, iframes, or inline event handlers; ensure zero horizontal overflow at 390px mobile width.
+6. Keep markup clean and concise — avoid redundant nested wrappers so generation and rendering stay fast.`;
 }
 
 export function COMPILE_PROMPT(

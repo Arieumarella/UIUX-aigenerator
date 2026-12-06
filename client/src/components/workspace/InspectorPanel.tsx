@@ -4,7 +4,7 @@ import {
   Pin, Sparkles, MousePointerClick, Image as ImageIcon, History, Share2, X, CheckCheck,
   Loader2, Wand2, Download, AlertTriangle, Trash2, Upload, Copy, ExternalLink, Save,
   ChevronDown, ChevronUp, Link2, Layers, Send, MessageSquare, Eraser, BookmarkPlus,
-  SplitSquareHorizontal, Plus, LayoutGrid,
+  SplitSquareHorizontal, Plus, LayoutGrid, ScanSearch, Play, Palette, Zap,
 } from 'lucide-react';
 import {
   api,
@@ -18,12 +18,13 @@ import {
   type ShareLinkRow,
   type SnapshotRow,
 } from '../../lib/api';
-import { useCanvas } from '../../lib/store';
+import { useApp, useCanvas } from '../../lib/store';
+import { cleanHtmlForExport, htmlToJsx } from '../../lib/devInspect';
 import { toast } from '../../lib/toast';
 import { ASSET_TYPES, STACKS } from '../../../../shared/constants';
-import type { LintIssue } from '../../../../shared/types';
+import type { InspectElementInfo, LintIssue } from '../../../../shared/types';
 
-export type RightTab = 'comments' | 'ai' | 'edit' | 'assets' | 'history' | 'share';
+export type RightTab = 'comments' | 'ai' | 'edit' | 'inspect' | 'assets' | 'history' | 'share';
 
 interface Props {
   project: ProjectFull;
@@ -41,11 +42,15 @@ interface Props {
   pendingPin: { uid: string; tag: string; snippet: string; xPct: number; yPct: number } | null;
   clearPin: () => void;
   directEdit: { uid: string; tag: string; snippet: string } | null;
+  inspectedElement: InspectElementInfo | null;
   startJob: (jobType: string, input: Record<string, unknown>) => Promise<string>;
   regenerateScreen: (notes?: string) => Promise<void>;
   generateState: (stateName: string, description: string) => Promise<void>;
   onSendChat: (prompt: string) => Promise<void>;
   onOpenVariations: () => void;
+  onOpenVision: () => void;
+  onOpenTokensExport: () => void;
+  onOpenPresent: () => void;
   onOpenDiff: (snap: SnapshotRow) => void;
   onInsertComponent: (comp: ComponentItemRow) => Promise<void>;
   activeJob: string | null;
@@ -54,6 +59,19 @@ interface Props {
   jobDone: JobRow | null;
   applyPatches: { mutate: (jobId: string) => void; isPending: boolean };
   saveHtml: { mutate: (p: { screenId: string; html: string; label: string }) => void; isPending: boolean };
+}
+
+async function downloadPrototypeZipFile(projectId: string, projectName: string) {
+  const res = await fetch(`/api/projects/${projectId}/export/prototype`);
+  if (!res.ok) throw new Error('Gagal membuat Prototype ZIP');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'kanvasforge'}-prototype.zip`;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast.success('Prototype interaktif ZIP (0 token) diunduh');
 }
 
 function rgbToHex(rgb: string): string {
@@ -81,11 +99,15 @@ export default function InspectorPanel(props: Props) {
     pendingPin,
     clearPin,
     directEdit,
+    inspectedElement,
     startJob,
     regenerateScreen,
     generateState,
     onSendChat,
     onOpenVariations,
+    onOpenVision,
+    onOpenTokensExport,
+    onOpenPresent,
     onOpenDiff,
     onInsertComponent,
     activeJob,
@@ -104,6 +126,7 @@ export default function InspectorPanel(props: Props) {
     { id: 'comments', label: 'Pin', icon: Pin, badge: openCommentsCount || undefined, badgeTone: 'primary' },
     { id: 'ai', label: 'AI', icon: Sparkles, badge: lintIssues.length || undefined, badgeTone: 'amber' },
     { id: 'edit', label: 'Edit', icon: MousePointerClick },
+    { id: 'inspect', label: 'Dev', icon: ScanSearch },
     { id: 'assets', label: 'Aset', icon: ImageIcon },
     { id: 'history', label: 'Riwayat', icon: History },
     { id: 'share', label: 'Share', icon: Share2 },
@@ -112,7 +135,7 @@ export default function InspectorPanel(props: Props) {
   const panelBody = (
     <div className="flex flex-col h-full bg-panel text-fg">
       <div className="p-2 border-b border-line bg-panel-subtle/40 shrink-0 flex items-center gap-1">
-        <div className="grid grid-cols-6 gap-1 flex-1">
+        <div className="grid grid-cols-7 gap-0.5 flex-1">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -121,7 +144,7 @@ export default function InspectorPanel(props: Props) {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[11px] font-semibold transition cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-0.5 rounded-xl text-[10px] font-semibold transition cursor-pointer ${
                   active
                     ? 'bg-panel text-fg shadow-sm border border-line'
                     : 'text-fg-muted hover:text-fg hover:bg-panel-hover border border-transparent'
@@ -166,6 +189,7 @@ export default function InspectorPanel(props: Props) {
           <AiTab
             project={project}
             screen={screen}
+            screens={screens}
             lintIssues={lintIssues}
             openCommentsCount={openCommentsCount}
             canEdit={canEdit}
@@ -174,6 +198,8 @@ export default function InspectorPanel(props: Props) {
             generateState={generateState}
             onSendChat={onSendChat}
             onOpenVariations={onOpenVariations}
+            onOpenVision={onOpenVision}
+            onOpenTokensExport={onOpenTokensExport}
             activeJob={activeJob}
             cancelJob={cancelJob}
             stream={jobStream}
@@ -190,6 +216,9 @@ export default function InspectorPanel(props: Props) {
             screens={screens}
             canEdit={canEdit}
           />
+        )}
+        {tab === 'inspect' && (
+          <DevInspectTab info={inspectedElement} screen={screen} onOpenTokensExport={onOpenTokensExport} />
         )}
         {tab === 'assets' && (
           <AssetsTab
@@ -210,7 +239,15 @@ export default function InspectorPanel(props: Props) {
           />
         )}
         {tab === 'share' && (
-          <ShareTab projectId={project.id} shares={shares} screens={screens} canEdit={canEdit} />
+          <ShareTab
+            projectId={project.id}
+            projectName={project.name}
+            shares={shares}
+            screens={screens}
+            canEdit={canEdit}
+            onOpenPresent={onOpenPresent}
+            onOpenTokensExport={onOpenTokensExport}
+          />
         )}
       </div>
     </div>
@@ -423,11 +460,12 @@ function CommentsTab({
 }
 
 // ---------------- AI Tab ----------------
-const CHAT_SUGGESTIONS = ['Tambah section FAQ', 'Perbaiki spacing & kontras', 'Ubah layout jadi 2 kolom'];
+const CHAT_SUGGESTIONS = ['Tambah halaman admin/backend', 'Tambah section FAQ', 'Perbaiki spacing & kontras'];
 
 function AiTab({
   project,
   screen,
+  screens,
   lintIssues,
   openCommentsCount,
   canEdit,
@@ -436,6 +474,8 @@ function AiTab({
   generateState,
   onSendChat,
   onOpenVariations,
+  onOpenVision,
+  onOpenTokensExport,
   activeJob,
   cancelJob,
   stream,
@@ -444,6 +484,7 @@ function AiTab({
 }: {
   project: ProjectFull;
   screen?: ScreenRow;
+  screens: ScreenRow[];
   lintIssues: LintIssue[];
   openCommentsCount: number;
   canEdit: boolean;
@@ -452,6 +493,8 @@ function AiTab({
   generateState: (stateName: string, description: string) => Promise<void>;
   onSendChat: (prompt: string) => Promise<void>;
   onOpenVariations: () => void;
+  onOpenVision: () => void;
+  onOpenTokensExport: () => void;
   activeJob: string | null;
   cancelJob: () => void;
   stream: string;
@@ -459,12 +502,15 @@ function AiTab({
   applyPatches: { mutate: (jobId: string) => void; isPending: boolean };
 }) {
   const qc = useQueryClient();
+  const fastMode = useApp((s) => s.fastMode);
+  const setFastMode = useApp((s) => s.setFastMode);
   const { activeStateName, setActiveStateName, setHighlight } = useCanvas();
   const [notes, setNotes] = useState('');
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [regenBusy, setRegenBusy] = useState(false);
   const [stateBusy, setStateBusy] = useState(false);
+  const [protoBusy, setProtoBusy] = useState(false);
   const [compileStack, setCompileStack] = useState(project.targetStack || 'html');
   const [showLog, setShowLog] = useState(false);
 
@@ -487,7 +533,7 @@ function AiTab({
   const submitChat = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = chatInput.trim();
-    if (!text || !screen?.htmlContent || jobBusy || !canEdit) return;
+    if (!text || !screen || jobBusy || !canEdit) return;
     setChatBusy(true);
     try {
       await onSendChat(text);
@@ -537,12 +583,40 @@ function AiTab({
 
       {canEdit && (
         <>
+          {/* Fast Mode Toggle */}
+          <div className="rounded-xl border border-line bg-panel-subtle/50 px-3 py-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-fg">
+                <Zap className={`w-3.5 h-3.5 ${fastMode ? 'text-amber-500 fill-amber-500' : 'text-fg-muted'}`} />
+                Mode Cepat (Ringkas)
+              </div>
+              <p className="text-[10px] text-fg-muted leading-snug mt-0.5">
+                Hemat token konteks & percepat respons AI hingga ~2×.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={fastMode}
+              onClick={() => setFastMode(!fastMode)}
+              className={`w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                fastMode ? 'bg-amber-500' : 'bg-line-strong'
+              }`}
+            >
+              <span
+                className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                  fastMode ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
           {/* AI Chat Iterasi */}
           <div className="rounded-xl border border-line bg-panel-subtle/40 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <MessageSquare className="w-4 h-4 text-primary-500" />
-                <p className="text-xs font-bold text-fg">AI Chat Iterasi Layar</p>
+                <p className="text-xs font-bold text-fg">AI Chat & Tambah Screen</p>
               </div>
               {!!messages?.length && (
                 <button
@@ -588,13 +662,13 @@ function AiTab({
               <input
                 className="kf-input !py-1.5 text-xs flex-1"
                 value={chatInput}
-                disabled={!screen?.htmlContent || jobBusy}
+                disabled={!screen || jobBusy}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder={screen?.htmlContent ? 'Minta AI ubah layout/section…' : 'Generate desain dulu'}
+                placeholder={screen ? 'Ubah layar ini atau minta tambah screen baru…' : 'Pilih atau buat screen dulu'}
               />
               <button
                 type="submit"
-                disabled={!screen?.htmlContent || !chatInput.trim() || jobBusy}
+                disabled={!screen || !chatInput.trim() || jobBusy}
                 className="kf-btn-primary !px-3 !py-1.5 !text-xs shrink-0"
                 title="Kirim instruksi"
               >
@@ -603,21 +677,32 @@ function AiTab({
             </form>
           </div>
 
-          {/* Regenerate & A/B Variations */}
+          {/* Regenerate, Vision & A/B Variations */}
           <div className="rounded-xl border border-line bg-panel-subtle/40 p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-primary-500" />
                 <p className="text-xs font-bold text-fg">Regenerate & Variasi</p>
               </div>
-              <button
-                type="button"
-                disabled={!screen?.htmlContent || jobBusy}
-                onClick={onOpenVariations}
-                className="kf-btn-outline !py-1 !px-2.5 !text-[11px]"
-              >
-                Variasi A/B
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={jobBusy}
+                  onClick={onOpenVision}
+                  title="Generate UI dari screenshot atau wireframe"
+                  className="kf-btn-outline !py-1 !px-2 !text-[11px]"
+                >
+                  Screenshot→UI
+                </button>
+                <button
+                  type="button"
+                  disabled={!screen?.htmlContent || jobBusy}
+                  onClick={onOpenVariations}
+                  className="kf-btn-outline !py-1 !px-2 !text-[11px]"
+                >
+                  Variasi A/B
+                </button>
+              </div>
             </div>
             <textarea
               className="kf-input text-xs min-h-16"
@@ -712,9 +797,9 @@ function AiTab({
       </div>
 
       {/* Compile & Export */}
-      {canEdit && (
-        <div className="space-y-2 pt-2 border-t border-line">
-          <p className="kf-label">Compile & Export Kode</p>
+      <div className="space-y-2 pt-2 border-t border-line">
+        <p className="kf-label">Compile & Export Handoff</p>
+        {canEdit && (
           <div className="flex gap-1.5">
             <select className="kf-select !py-1.5 text-xs flex-1" value={compileStack} onChange={(e) => setCompileStack(e.target.value)}>
               {STACKS.map((s) => (
@@ -732,14 +817,38 @@ function AiTab({
               <Download className="w-3.5 h-3.5" /> Compile
             </button>
           </div>
+        )}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={!screens.some((s) => s.htmlContent) || protoBusy}
+            onClick={async () => {
+              setProtoBusy(true);
+              try {
+                await downloadPrototypeZipFile(project.id, project.name);
+              } catch (e) {
+                toast.error((e as Error).message);
+              } finally {
+                setProtoBusy(false);
+              }
+            }}
+            className="kf-btn-outline !py-1.5 !px-2 !text-[11px]"
+          >
+            {protoBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            Prototype ZIP
+          </button>
+          <button type="button" onClick={onOpenTokensExport} className="kf-btn-outline !py-1.5 !px-2 !text-[11px]">
+            <Palette className="w-3.5 h-3.5" /> Design Tokens
+          </button>
         </div>
-      )}
+      </div>
 
       {activeJob && (
-        <div className="rounded-xl border border-primary-300 bg-primary-50/60 p-3 space-y-2">
+        <div className="rounded-xl border border-primary-300 bg-primary-50/60 p-3 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary-700 dark:text-primary-400">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI sedang menghasilkan output…
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              {stream ? `Streaming (~${Math.round(stream.length / 4)} tok)` : 'Menghubungkan AI…'}
             </span>
             <button type="button" className="kf-btn-ghost !px-2 !py-1 !text-xs text-red-500" onClick={cancelJob}>
               Batal
@@ -1180,6 +1289,204 @@ function DirectEditTab({
   );
 }
 
+// ---------------- Dev Inspect Tab (0-Token Figma Dev Mode) ----------------
+function DevInspectTab({
+  info,
+  screen,
+  onOpenTokensExport,
+}: {
+  info: InspectElementInfo | null;
+  screen?: ScreenRow;
+  onOpenTokensExport: () => void;
+}) {
+  const { mode, setMode } = useCanvas();
+  const [codeTab, setCodeTab] = useState<'tailwind' | 'css' | 'jsx' | 'html'>('tailwind');
+
+  const copyText = (txt: string, label: string) => {
+    navigator.clipboard.writeText(txt);
+    toast.success(`${label} disalin`);
+  };
+
+  if (!screen?.htmlContent) {
+    return <p className="text-xs text-fg-subtle text-center py-8">Belum ada HTML di screen ini untuk diinspeksi.</p>;
+  }
+
+  const snippet = (() => {
+    if (!info) return '';
+    if (codeTab === 'tailwind') return info.classes || '(tidak ada class Tailwind)';
+    if (codeTab === 'css') return info.cssSnippet;
+    if (codeTab === 'jsx') return htmlToJsx(info.outerHtml);
+    return cleanHtmlForExport(info.outerHtml);
+  })();
+
+  return (
+    <div className="space-y-3.5">
+      {mode === 'inspect' ? (
+        <div className="rounded-xl bg-primary-50 border border-primary-200 px-3 py-2 text-xs text-primary-700 dark:text-primary-400">
+          Mode <b>Dev Inspect</b> aktif — hover elemen untuk jarak/padding, klik untuk mengunci properti.
+        </div>
+      ) : (
+        <div className="rounded-xl bg-panel-subtle border border-line px-3 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-xs text-fg-muted">Cek ukuran px, jarak antar elemen & copy CSS / React JSX.</span>
+          <button type="button" className="kf-btn-primary !px-2.5 !py-1.5 !text-xs shrink-0" onClick={() => setMode('inspect')}>
+            <ScanSearch className="w-3.5 h-3.5" /> Inspect
+          </button>
+        </div>
+      )}
+
+      {info ? (
+        <div className="space-y-3.5 kf-fade-in">
+          {/* Header & Rect */}
+          <div className="rounded-xl border border-line bg-panel-subtle/60 px-3 py-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-mono font-bold text-fg truncate">
+                &lt;{info.tag}&gt; <span className="font-normal text-primary-500">#{info.uid}</span>
+              </div>
+              {info.nav && (
+                <span className="text-[10px] font-mono text-sky-600 dark:text-sky-400">data-nav=&quot;/{info.nav}&quot;</span>
+              )}
+            </div>
+            <span className="kf-badge bg-panel border border-line font-mono text-[11px] tabular-nums shrink-0">
+              {Math.round(info.rect.width)} × {Math.round(info.rect.height)}
+            </span>
+          </div>
+
+          {/* Interactive Box Model */}
+          <div>
+            <p className="kf-label">Box Model (Margin · Border · Padding)</p>
+            <div className="rounded-xl border border-dashed border-amber-500/50 bg-amber-500/10 p-2 text-[10px] font-mono text-center">
+              <div className="text-amber-700 dark:text-amber-300 mb-1">
+                margin {info.box.margin.top} / {info.box.margin.right} / {info.box.margin.bottom} / {info.box.margin.left}
+              </div>
+              <div className="rounded-lg border border-slate-400/50 bg-panel p-2">
+                <div className="rounded-lg border border-dashed border-emerald-500/50 bg-emerald-500/10 p-2">
+                  <div className="text-emerald-700 dark:text-emerald-300 mb-1">
+                    padding {info.box.padding.top} / {info.box.padding.right} / {info.box.padding.bottom} / {info.box.padding.left}
+                  </div>
+                  <div className="rounded bg-primary-600/15 border border-primary-500/30 py-1.5 px-2 text-primary-700 dark:text-primary-300 font-bold tabular-nums">
+                    {Math.round(info.rect.width)} × {Math.round(info.rect.height)} px
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Layout & Visual Properties */}
+          <div className="rounded-xl border border-line bg-panel p-3 space-y-2 text-xs">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+              <div>
+                <span className="text-[10px] text-fg-subtle block">Display</span>
+                <span className="font-mono text-[11px] text-fg">{info.styles.display}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-fg-subtle block">Radius</span>
+                <span className="font-mono text-[11px] text-fg">{info.styles.borderRadius}</span>
+              </div>
+              {(info.styles.display.includes('flex') || info.styles.display.includes('grid')) && (
+                <>
+                  <div>
+                    <span className="text-[10px] text-fg-subtle block">Alignment</span>
+                    <span className="font-mono text-[11px] text-fg truncate block">
+                      {info.styles.justifyContent} / {info.styles.alignItems}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-fg-subtle block">Gap</span>
+                    <span className="font-mono text-[11px] text-fg">{info.styles.gap}</span>
+                  </div>
+                </>
+              )}
+              <div>
+                <span className="text-[10px] text-fg-subtle block">Background</span>
+                {info.styles.backgroundHex ? (
+                  <button
+                    type="button"
+                    onClick={() => copyText(info.styles.backgroundHex, 'Warna background')}
+                    className="inline-flex items-center gap-1.5 font-mono text-[11px] text-fg hover:text-primary-500 cursor-pointer"
+                  >
+                    <span
+                      className="w-3 h-3 rounded border border-black/15"
+                      style={{ backgroundColor: info.styles.backgroundHex }}
+                    />
+                    {info.styles.backgroundHex}
+                  </button>
+                ) : (
+                  <span className="font-mono text-[11px] text-fg-subtle">transparent</span>
+                )}
+              </div>
+              <div>
+                <span className="text-[10px] text-fg-subtle block">Text Color</span>
+                <button
+                  type="button"
+                  onClick={() => copyText(info.typography.colorHex || info.typography.color, 'Warna teks')}
+                  className="inline-flex items-center gap-1.5 font-mono text-[11px] text-fg hover:text-primary-500 cursor-pointer"
+                >
+                  <span
+                    className="w-3 h-3 rounded border border-black/15"
+                    style={{ backgroundColor: info.typography.colorHex || info.typography.color }}
+                  />
+                  {info.typography.colorHex || info.typography.color}
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-line">
+              <span className="text-[10px] text-fg-subtle block">Typography</span>
+              <p className="font-mono text-[11px] text-fg truncate" title={info.typography.fontFamily}>
+                {info.typography.fontSize} · w{info.typography.fontWeight} · lh {info.typography.lineHeight}
+              </p>
+              <p className="font-mono text-[10px] text-fg-muted truncate">{info.typography.fontFamily}</p>
+            </div>
+          </div>
+
+          {/* Code Handoff Snippet */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="kf-seg">
+                {([
+                  ['tailwind', 'TW'],
+                  ['css', 'CSS'],
+                  ['jsx', 'JSX'],
+                  ['html', 'HTML'],
+                ] as const).map(([t, lbl]) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setCodeTab(t)}
+                    className={`kf-seg-item !px-2 !py-1 !text-[11px] ${codeTab === t ? 'kf-seg-item-active' : ''}`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(snippet, `Kode ${codeTab.toUpperCase()}`)}
+                className="kf-btn-outline !py-1 !px-2.5 !text-[11px]"
+              >
+                <Copy className="w-3 h-3" /> Salin
+              </button>
+            </div>
+            <pre className="rounded-xl border border-line bg-panel-subtle/70 p-3 text-[11px] font-mono text-fg max-h-48 overflow-auto whitespace-pre-wrap break-all leading-relaxed">
+              {snippet}
+            </pre>
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-fg-subtle text-center py-6">
+          Belum ada elemen yang diklik. Aktifkan mode <b>Dev</b> lalu klik komponen apa saja di kanvas.
+        </p>
+      )}
+
+      <div className="pt-2 border-t border-line">
+        <button type="button" onClick={onOpenTokensExport} className="kf-btn-outline w-full !py-2 !text-xs">
+          <Palette className="w-3.5 h-3.5" /> Export Design Tokens (CSS / Tailwind / JSON)
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ---------------- Assets & Component Library Tab ----------------
 function AssetsTab({
   projectId,
@@ -1508,17 +1815,24 @@ function HistoryTab({
 // ---------------- Share Tab ----------------
 function ShareTab({
   projectId,
+  projectName,
   shares,
   screens,
   canEdit,
+  onOpenPresent,
+  onOpenTokensExport,
 }: {
   projectId: string;
+  projectName: string;
   shares: ShareLinkRow[];
   screens: ScreenRow[];
   canEdit: boolean;
+  onOpenPresent: () => void;
+  onOpenTokensExport: () => void;
 }) {
   const qc = useQueryClient();
   const [pin, setPin] = useState('');
+  const [protoBusy, setProtoBusy] = useState(false);
 
   const create = useMutation({
     mutationFn: () => api.post(`/api/share/admin/project/${projectId}`, { pin: pin || undefined }),
@@ -1534,6 +1848,41 @@ function ShareTab({
 
   return (
     <div className="space-y-3.5">
+      <div className="rounded-xl border border-line bg-panel-subtle/40 p-3.5 space-y-2">
+        <p className="kf-label">Prototype & Handoff (0 Token)</p>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={!screens.some((s) => s.htmlContent)}
+            onClick={onOpenPresent}
+            className="kf-btn-primary !py-2 !px-2.5 !text-xs"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" /> Present
+          </button>
+          <button
+            type="button"
+            disabled={!screens.some((s) => s.htmlContent) || protoBusy}
+            onClick={async () => {
+              setProtoBusy(true);
+              try {
+                await downloadPrototypeZipFile(projectId, projectName);
+              } catch (e) {
+                toast.error((e as Error).message);
+              } finally {
+                setProtoBusy(false);
+              }
+            }}
+            className="kf-btn-outline !py-2 !px-2.5 !text-xs"
+          >
+            {protoBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            Offline ZIP
+          </button>
+        </div>
+        <button type="button" onClick={onOpenTokensExport} className="kf-btn-outline w-full !py-1.5 !text-xs">
+          <Palette className="w-3.5 h-3.5" /> Export Design Tokens
+        </button>
+      </div>
+
       {canEdit && (
         <div className="rounded-xl border border-line bg-panel-subtle/40 p-3.5 space-y-2.5">
           <div>

@@ -6,7 +6,7 @@ export type UserRole = 'admin' | 'editor' | 'viewer';
 export type JobType =
   | 'prd_questions' | 'prd_generate' | 'extract_plan' | 'generate_screen'
   | 'generate_state' | 'apply_comments' | 'autofix' | 'compile_code' | 'chat_edit'
-  | 'generate_variations';
+  | 'generate_variations' | 'vision_to_ui';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export type AssetType = 'brand_logo' | 'content_image' | 'icon_svg' | 'background' | 'design_reference' | 'other_static';
 
@@ -18,6 +18,7 @@ export interface RouterConfig {
   patcherModel: string;
   compilerModel: string;
   fallbackModel: string;
+  visionModel?: string;
   maxTokens: number;
   temperature: number;
 }
@@ -56,11 +57,57 @@ export interface LintIssue {
   extra?: string;
 }
 
+export interface BoxSides {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface InspectElementInfo {
+  uid: string;
+  tag: string;
+  id: string;
+  classes: string;
+  outerHtml: string;
+  textPreview: string;
+  nav: string;
+  sharedPart: string;
+  rect: { width: number; height: number; top: number; left: number };
+  box: { margin: BoxSides; padding: BoxSides; border: BoxSides };
+  typography: {
+    fontFamily: string;
+    fontSize: string;
+    fontWeight: string;
+    lineHeight: string;
+    letterSpacing: string;
+    color: string;
+    colorHex: string;
+    textAlign: string;
+  };
+  styles: {
+    display: string;
+    position: string;
+    flexDirection: string;
+    justifyContent: string;
+    alignItems: string;
+    gap: string;
+    backgroundColor: string;
+    backgroundHex: string;
+    borderRadius: string;
+    border: string;
+    boxShadow: string;
+    opacity: string;
+  };
+  cssSnippet: string;
+}
+
 // Canvas Bridge protocol (iframe <-> parent)
 export type BridgeToHost =
   | { type: 'KF_NAVIGATE'; slug: string }
   | { type: 'KF_PIN_ELEMENT'; uid: string; tag: string; snippet: string; xPct: number; yPct: number }
   | { type: 'KF_SELECT_ELEMENT'; uid: string; tag: string; snippet: string }
+  | { type: 'KF_INSPECT_ELEMENT'; info: InspectElementInfo }
   | { type: 'KF_DIRECT_EDIT_COMMIT'; uid: string; updates: { text?: string; classes?: string; style?: Record<string, string>; src?: string; alt?: string; nav?: string } }
   | { type: 'KF_INLINE_TEXT_COMMIT'; uid: string; outerHtml: string }
   | { type: 'KF_RUNTIME_ERROR'; message: string; line?: number }
@@ -69,8 +116,10 @@ export type BridgeToHost =
   | { type: 'KF_READY' };
 
 export type HostToBridge =
-  | { type: 'KF_SET_MODE'; mode: 'preview' | 'annotate' | 'direct-edit' }
+  | { type: 'KF_SET_MODE'; mode: 'preview' | 'annotate' | 'direct-edit' | 'inspect' }
   | { type: 'KF_SET_READONLY'; readOnly: boolean }
+  | { type: 'KF_SET_PROTOTYPE'; enabled: boolean }
+  | { type: 'KF_FLASH_HOTSPOTS' }
   | { type: 'KF_UPDATE_TOKENS'; cssVars: Record<string, string>; darkMode: boolean }
   | { type: 'KF_HIGHLIGHT_UID'; uid: string | null }
   | { type: 'KF_RUN_LINT' };

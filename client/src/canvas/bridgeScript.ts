@@ -1,5 +1,5 @@
 // Canvas Bridge — script injected into iframe srcdoc (runs INSIDE iframe).
-// Handles: lucide init, click-to-pin, direct micro-edit, lint, nav, token override.
+// Handles: lucide init, click-to-pin, direct micro-edit, Dev Inspect overlays, prototype hotspots, lint, nav, token override.
 // Serializes to a JS string; no external deps except lucide CDN.
 export const CANVAS_BRIDGE = String.raw`
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -8,7 +8,10 @@ export const CANVAS_BRIDGE = String.raw`
   'use strict';
   var MODE = 'preview';
   var READONLY = false;
+  var PROTOTYPE_MODE = false;
   var PIN_UUID = 1;
+  var INSPECT_SEL_EL = null;
+  var LAST_HOVER_EL = null;
 
   function post(msg) { try { parent.postMessage(msg, '*'); } catch (e) {} }
 
@@ -39,23 +42,310 @@ export const CANVAS_BRIDGE = String.raw`
     }
   }
 
-  // ---- Click-to-Pin / Direct edit click routing ----
+  function ensureUidEl(el) {
+    if (!el.getAttribute('data-uid')) {
+      el.setAttribute('data-uid', 'sel-' + (PIN_UUID++));
+    }
+  }
+
+  function rgbToHex(val) {
+    if (!val) return '';
+    var m = val.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
+    if (!m) return '';
+    if (m[4] !== undefined && Number(m[4]) === 0) return '';
+    function h(n) {
+      var s = Number(n).toString(16);
+      return s.length === 1 ? '0' + s : s;
+    }
+    return '#' + h(m[1]) + h(m[2]) + h(m[3]);
+  }
+
+  function pxNum(v) {
+    var n = parseFloat(v);
+    return isNaN(n) ? 0 : Math.round(n * 10) / 10;
+  }
+
+  // ---- Bridge Overlay Helpers ----
+  function getLayer(id) {
+    var existing = document.getElementById(id);
+    if (existing) return existing;
+    var layer = document.createElement('div');
+    layer.id = id;
+    layer.setAttribute('data-kf-bridge', '1');
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483640;';
+    document.body.appendChild(layer);
+    return layer;
+  }
+
+  function removeLayer(id) {
+    var el = document.getElementById(id);
+    if (el) el.remove();
+  }
+
+  function clearInspectOverlays() {
+    removeLayer('kf-inspect-hover');
+    removeLayer('kf-inspect-sel');
+    INSPECT_SEL_EL = null;
+    LAST_HOVER_EL = null;
+  }
+
+  function flashHotspots() {
+    removeLayer('kf-hotspot-layer');
+    var layer = getLayer('kf-hotspot-layer');
+    document.querySelectorAll('[data-nav]').forEach(function (el) {
+      if (el.closest('[data-kf-bridge]')) return;
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) return;
+      var box = document.createElement('div');
+      box.style.cssText =
+        'position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height +
+        'px;border:2px solid #0ea5e9;background:rgba(14,165,233,0.18);border-radius:8px;box-shadow:0 0 0 3px rgba(14,165,233,0.22);';
+      var tag = document.createElement('span');
+      tag.textContent = '/' + (el.getAttribute('data-nav') || '');
+      tag.style.cssText =
+        'position:absolute;top:-19px;left:0;background:#0284c7;color:#fff;font:700 10px/1.2 ui-monospace,monospace;padding:2px 6px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.2);';
+      box.appendChild(tag);
+      layer.appendChild(box);
+    });
+    setTimeout(function () { removeLayer('kf-hotspot-layer'); }, 950);
+  }
+
+  function addGuideLine(layer, x1, y1, x2, y2, label) {
+    var horiz = Math.abs(y2 - y1) < 0.5;
+    var len = Math.round(horiz ? Math.abs(x2 - x1) : Math.abs(y2 - y1));
+    if (len < 2) return;
+    var line = document.createElement('div');
+    if (horiz) {
+      line.style.cssText = 'position:fixed;left:' + Math.min(x1, x2) + 'px;top:' + y1 + 'px;width:' + len + 'px;height:1px;border-top:1px dashed #ec4899;';
+    } else {
+      line.style.cssText = 'position:fixed;left:' + x1 + 'px;top:' + Math.min(y1, y2) + 'px;width:1px;height:' + len + 'px;border-left:1px dashed #ec4899;';
+    }
+    var pill = document.createElement('span');
+    pill.textContent = (label ? label + ' ' : '') + len + 'px';
+    pill.style.cssText =
+      'position:fixed;left:' + Math.round((x1 + x2) / 2) + 'px;top:' + Math.round((y1 + y2) / 2) +
+      'px;transform:translate(-50%,-50%);background:#db2777;color:#fff;font:700 10px/1.1 ui-monospace,monospace;padding:2px 5px;border-radius:4px;white-space:nowrap;';
+    layer.appendChild(line);
+    layer.appendChild(pill);
+  }
+
+  function drawInspectSel() {
+    removeLayer('kf-inspect-sel');
+    if (!INSPECT_SEL_EL || !document.body.contains(INSPECT_SEL_EL)) return;
+    var r = INSPECT_SEL_EL.getBoundingClientRect();
+    var layer = getLayer('kf-inspect-sel');
+    var box = document.createElement('div');
+    box.style.cssText =
+      'position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height +
+      'px;border:2px solid #4f46e5;background:rgba(79,70,229,0.06);';
+    var badge = document.createElement('span');
+    badge.textContent = INSPECT_SEL_EL.tagName.toLowerCase() + ' · ' + Math.round(r.width) + '×' + Math.round(r.height);
+    badge.style.cssText =
+      'position:absolute;top:-20px;left:0;background:#4f46e5;color:#fff;font:700 10px/1.2 ui-monospace,monospace;padding:2px 6px;border-radius:4px;white-space:nowrap;';
+    box.appendChild(badge);
+    layer.appendChild(box);
+  }
+
+  function drawInspectHover(el) {
+    removeLayer('kf-inspect-hover');
+    if (!el || MODE !== 'inspect' || el.closest('[data-kf-bridge]') || el === document.body || el === document.documentElement) return;
+    var r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return;
+    var cs = getComputedStyle(el);
+    var mt = pxNum(cs.marginTop), mr = pxNum(cs.marginRight), mb = pxNum(cs.marginBottom), ml = pxNum(cs.marginLeft);
+    var pt = pxNum(cs.paddingTop), pr = pxNum(cs.paddingRight), pb = pxNum(cs.paddingBottom), pl = pxNum(cs.paddingLeft);
+
+    var layer = getLayer('kf-inspect-hover');
+
+    // Margin tint (amber)
+    if (mt || mr || mb || ml) {
+      var mBox = document.createElement('div');
+      mBox.style.cssText =
+        'position:fixed;left:' + (r.left - ml) + 'px;top:' + (r.top - mt) + 'px;width:' + (r.width + ml + mr) + 'px;height:' + (r.height + mt + mb) +
+        'px;background:rgba(245,158,11,0.14);border:1px dashed rgba(245,158,11,0.55);';
+      layer.appendChild(mBox);
+    }
+
+    // Padding tint (green strips inside element)
+    if (pt > 0) {
+      var pTop = document.createElement('div');
+      pTop.style.cssText = 'position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + pt + 'px;background:rgba(16,185,129,0.2);';
+      layer.appendChild(pTop);
+    }
+    if (pb > 0) {
+      var pBot = document.createElement('div');
+      pBot.style.cssText = 'position:fixed;left:' + r.left + 'px;top:' + (r.bottom - pb) + 'px;width:' + r.width + 'px;height:' + pb + 'px;background:rgba(16,185,129,0.2);';
+      layer.appendChild(pBot);
+    }
+    if (pl > 0) {
+      var pLeft = document.createElement('div');
+      pLeft.style.cssText = 'position:fixed;left:' + r.left + 'px;top:' + (r.top + pt) + 'px;width:' + pl + 'px;height:' + Math.max(0, r.height - pt - pb) + 'px;background:rgba(16,185,129,0.2);';
+      layer.appendChild(pLeft);
+    }
+    if (pr > 0) {
+      var pRight = document.createElement('div');
+      pRight.style.cssText = 'position:fixed;left:' + (r.right - pr) + 'px;top:' + (r.top + pt) + 'px;width:' + pr + 'px;height:' + Math.max(0, r.height - pt - pb) + 'px;background:rgba(16,185,129,0.2);';
+      layer.appendChild(pRight);
+    }
+
+    // Hover outline + dimension pill
+    if (el !== INSPECT_SEL_EL) {
+      var hBox = document.createElement('div');
+      hBox.style.cssText = 'position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px;border:1.5px solid #06b6d4;';
+      var tag = document.createElement('span');
+      tag.textContent = el.tagName.toLowerCase() + ' · ' + Math.round(r.width) + '×' + Math.round(r.height);
+      tag.style.cssText =
+        'position:absolute;bottom:-19px;left:0;background:#0e7490;color:#fff;font:700 10px/1.2 ui-monospace,monospace;padding:2px 6px;border-radius:4px;white-space:nowrap;';
+      hBox.appendChild(tag);
+      layer.appendChild(hBox);
+    }
+
+    // Distance guides from selected element to hovered element
+    if (INSPECT_SEL_EL && INSPECT_SEL_EL !== el && document.body.contains(INSPECT_SEL_EL)) {
+      var s = INSPECT_SEL_EL.getBoundingClientRect();
+      var sMidY = Math.max(Math.min(s.bottom, r.bottom), Math.max(s.top, r.top));
+      var midY = (s.top < r.bottom && r.top < s.bottom) ? Math.round((Math.max(s.top, r.top) + Math.min(s.bottom, r.bottom)) / 2) : Math.round(s.top + s.height / 2);
+      var midX = (s.left < r.right && r.left < s.right) ? Math.round((Math.max(s.left, r.left) + Math.min(s.right, r.right)) / 2) : Math.round(s.left + s.width / 2);
+
+      if (s.right < r.left) addGuideLine(layer, s.right, midY, r.left, midY, '');
+      else if (r.right < s.left) addGuideLine(layer, r.right, midY, s.left, midY, '');
+
+      if (s.bottom < r.top) addGuideLine(layer, midX, s.bottom, midX, r.top, '');
+      else if (r.bottom < s.top) addGuideLine(layer, midX, r.bottom, midX, s.top, '');
+    }
+  }
+
+  function collectInspectInfo(el) {
+    ensureUidEl(el);
+    var r = el.getBoundingClientRect();
+    var cs = getComputedStyle(el);
+    var mt = pxNum(cs.marginTop), mr = pxNum(cs.marginRight), mb = pxNum(cs.marginBottom), ml = pxNum(cs.marginLeft);
+    var pt = pxNum(cs.paddingTop), pr = pxNum(cs.paddingRight), pb = pxNum(cs.paddingBottom), pl = pxNum(cs.paddingLeft);
+    var bt = pxNum(cs.borderTopWidth), br = pxNum(cs.borderRightWidth), bb = pxNum(cs.borderBottomWidth), bl = pxNum(cs.borderLeftWidth);
+
+    var cssLines = [
+      'width: ' + Math.round(r.width) + 'px;',
+      'height: ' + Math.round(r.height) + 'px;',
+      'display: ' + cs.display + ';',
+    ];
+    if (cs.position && cs.position !== 'static') cssLines.push('position: ' + cs.position + ';');
+    if (cs.display.indexOf('flex') !== -1 || cs.display.indexOf('grid') !== -1) {
+      if (cs.display.indexOf('flex') !== -1) cssLines.push('flex-direction: ' + cs.flexDirection + ';');
+      if (cs.justifyContent && cs.justifyContent !== 'normal') cssLines.push('justify-content: ' + cs.justifyContent + ';');
+      if (cs.alignItems && cs.alignItems !== 'normal') cssLines.push('align-items: ' + cs.alignItems + ';');
+      if (cs.gap && cs.gap !== 'normal' && cs.gap !== '0px') cssLines.push('gap: ' + cs.gap + ';');
+    }
+    if (pt || pr || pb || pl) cssLines.push('padding: ' + cs.padding + ';');
+    if (mt || mr || mb || ml) cssLines.push('margin: ' + cs.margin + ';');
+    cssLines.push('font-family: ' + cs.fontFamily + ';');
+    cssLines.push('font-size: ' + cs.fontSize + ';');
+    cssLines.push('font-weight: ' + cs.fontWeight + ';');
+    cssLines.push('line-height: ' + cs.lineHeight + ';');
+    var colorHex = rgbToHex(cs.color);
+    cssLines.push('color: ' + (colorHex || cs.color) + ';');
+    var bgHex = rgbToHex(cs.backgroundColor);
+    if (bgHex) cssLines.push('background-color: ' + bgHex + ';');
+    if (cs.borderRadius && cs.borderRadius !== '0px') cssLines.push('border-radius: ' + cs.borderRadius + ';');
+    if (bt || br || bb || bl) cssLines.push('border: ' + cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + cs.borderTopColor + ';');
+    if (cs.boxShadow && cs.boxShadow !== 'none') cssLines.push('box-shadow: ' + cs.boxShadow + ';');
+
+    return {
+      uid: el.getAttribute('data-uid') || '',
+      tag: el.tagName.toLowerCase(),
+      id: el.id || '',
+      classes: el.getAttribute('class') || '',
+      outerHtml: el.outerHTML,
+      textPreview: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+      nav: el.getAttribute('data-nav') || '',
+      sharedPart: el.getAttribute('data-shared-part') || '',
+      rect: {
+        width: Math.round(r.width * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+        top: Math.round(r.top * 10) / 10,
+        left: Math.round(r.left * 10) / 10,
+      },
+      box: {
+        margin: { top: mt, right: mr, bottom: mb, left: ml },
+        padding: { top: pt, right: pr, bottom: pb, left: pl },
+        border: { top: bt, right: br, bottom: bb, left: bl },
+      },
+      typography: {
+        fontFamily: cs.fontFamily,
+        fontSize: cs.fontSize,
+        fontWeight: cs.fontWeight,
+        lineHeight: cs.lineHeight,
+        letterSpacing: cs.letterSpacing,
+        color: cs.color,
+        colorHex: colorHex,
+        textAlign: cs.textAlign,
+      },
+      styles: {
+        display: cs.display,
+        position: cs.position,
+        flexDirection: cs.flexDirection,
+        justifyContent: cs.justifyContent,
+        alignItems: cs.alignItems,
+        gap: cs.gap,
+        backgroundColor: cs.backgroundColor,
+        backgroundHex: bgHex,
+        borderRadius: cs.borderRadius,
+        border: (bt || br || bb || bl) ? (cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + (rgbToHex(cs.borderTopColor) || cs.borderTopColor)) : 'none',
+        boxShadow: cs.boxShadow,
+        opacity: cs.opacity,
+      },
+      cssSnippet: cssLines.join('\n'),
+    };
+  }
+
+  document.addEventListener('mousemove', function (ev) {
+    if (MODE !== 'inspect') return;
+    if (ev.target && ev.target.closest && ev.target.closest('[data-kf-bridge]')) return;
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-uid],body>*') : null;
+    if (!el || el === LAST_HOVER_EL) return;
+    LAST_HOVER_EL = el;
+    drawInspectHover(el);
+  }, true);
+
+  window.addEventListener('scroll', function () {
+    if (MODE === 'inspect') {
+      removeLayer('kf-inspect-hover');
+      drawInspectSel();
+    }
+  }, true);
+
+  // ---- Click-to-Pin / Direct edit / Inspect / Prototype click routing ----
   document.addEventListener('click', function (ev) {
-    var target = ev.target.closest('[data-nav]');
-    if (MODE === 'preview' && target) {
-      ev.preventDefault();
-      post({ type: 'KF_NAVIGATE', slug: target.getAttribute('data-nav') });
+    if (ev.target && ev.target.closest && ev.target.closest('[data-kf-bridge]')) return;
+    var target = ev.target && ev.target.closest ? ev.target.closest('[data-nav]') : null;
+    if (MODE === 'preview') {
+      if (target) {
+        ev.preventDefault();
+        post({ type: 'KF_NAVIGATE', slug: target.getAttribute('data-nav') });
+        return;
+      }
+      if (PROTOTYPE_MODE && !(ev.target && ev.target.closest && ev.target.closest('input,textarea,select,label'))) {
+        flashHotspots();
+      }
       return;
     }
-    if (MODE === 'preview') return;
-    if (el && el.getAttribute && el.getAttribute('contenteditable') === 'true') return;
+
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-uid],body>*') : null;
+    if (!el) return;
+    if (el.getAttribute && el.getAttribute('contenteditable') === 'true') return;
+
     ev.preventDefault();
     ev.stopPropagation();
-    var el = ev.target.closest('[data-uid],body>*');
-    if (!el) return;
     ensureUidEl(el);
+
+    if (MODE === 'inspect') {
+      INSPECT_SEL_EL = el;
+      drawInspectSel();
+      drawInspectHover(el);
+      post({ type: 'KF_INSPECT_ELEMENT', info: collectInspectInfo(el) });
+      return;
+    }
+
     var uid = el.getAttribute('data-uid');
-    var rect = el.getBoundingClientRect();
     var xPct = (ev.clientX / Math.max(1, document.documentElement.clientWidth)) * 100;
     var yPct = (ev.clientY / Math.max(1, document.documentElement.clientHeight)) * 100;
     if (MODE === 'annotate') {
@@ -65,17 +355,11 @@ export const CANVAS_BRIDGE = String.raw`
     }
   }, true);
 
-  function ensureUidEl(el) {
-    if (!el.getAttribute('data-uid')) {
-      el.setAttribute('data-uid', 'sel-' + (PIN_UUID++));
-    }
-  }
-
   // ---- Inline Double-Click Text Edit (0 token) ----
   document.addEventListener('dblclick', function (ev) {
-    if (READONLY || (MODE !== 'preview' && MODE !== 'direct-edit')) return;
-    var el = ev.target.closest('[data-uid]');
-    if (!el) return;
+    if (READONLY || PROTOTYPE_MODE || (MODE !== 'preview' && MODE !== 'direct-edit')) return;
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-uid]') : null;
+    if (!el || el.closest('[data-kf-bridge]')) return;
     var tag = el.tagName;
     if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') return;
     if (el.children.length > 0 || !el.textContent || !el.textContent.trim()) return;
@@ -147,10 +431,10 @@ export const CANVAS_BRIDGE = String.raw`
     var docW = document.documentElement;
     var overflowX = docW.scrollWidth - docW.clientWidth;
     if (overflowX > 2) issues.push({ kind: 'overflow', message: 'Horizontal overflow ' + overflowX + 'px at viewport ' + docW.clientWidth + 'px' });
-    // find widest offenders
     if (overflowX > 2) {
       var maxEl = null, maxRight = 0;
       document.querySelectorAll('body *').forEach(function (el) {
+        if (el.closest('[data-kf-bridge]')) return;
         var r = el.getBoundingClientRect();
         if (r.right > maxRight && r.width > 0) { maxRight = r.right; maxEl = el; }
       });
@@ -165,7 +449,6 @@ export const CANVAS_BRIDGE = String.raw`
         issues.push({ kind: 'broken-image', message: 'Broken image: ' + (img.getAttribute('src') || '(empty src)').slice(0, 120), target_uid: img.getAttribute('data-uid') });
       }
     });
-    // missing icon names (lucide failed to convert)
     document.querySelectorAll('svg.lucide, i[data-lucide]').forEach(function (el) {
       if (el.tagName === 'I') { ensureUidEl(el); issues.push({ kind: 'runtime', message: 'Lucide icon not rendered: ' + (el.getAttribute('data-lucide') || '?'), target_uid: el.getAttribute('data-uid') }); }
     });
@@ -184,8 +467,14 @@ export const CANVAS_BRIDGE = String.raw`
 
   window.addEventListener('message', function (ev) {
     var m = ev.data || {};
-    if (m.type === 'KF_SET_MODE') { MODE = m.mode; document.body.setAttribute('data-kf-mode', MODE); }
+    if (m.type === 'KF_SET_MODE') {
+      MODE = m.mode;
+      document.body.setAttribute('data-kf-mode', MODE);
+      if (MODE !== 'inspect') clearInspectOverlays();
+    }
     if (m.type === 'KF_SET_READONLY') { READONLY = !!m.readOnly; }
+    if (m.type === 'KF_SET_PROTOTYPE') { PROTOTYPE_MODE = !!m.enabled; }
+    if (m.type === 'KF_FLASH_HOTSPOTS') { flashHotspots(); }
     if (m.type === 'KF_UPDATE_TOKENS') {
       var rootStyle = document.documentElement;
       Object.keys(m.cssVars || {}).forEach(function (k) { rootStyle.style.setProperty(k, m.cssVars[k]); });
