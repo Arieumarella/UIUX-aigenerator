@@ -1,0 +1,93 @@
+import { Hono } from 'hono';
+import crypto from 'node:crypto';
+import { db, nowMs } from '../db/index.js';
+import { assets } from '../db/schema.js';
+import { eq } from 'drizzle-orm';
+import { requireAuth } from '../middleware/auth.js';
+import { ALLOWED_IMAGE_MIME, MAX_UPLOAD_BYTES, ASSET_TYPES } from '../../shared/constants.js';
+import type { AssetType } from '../../shared/types.js';
+
+export const assetsRoutes = new Hono();
+assetsRoutes.use('*', requireAuth);
+
+export const UPLOADS_DIR = process.env.KF_UPLOADS_DIR || '/data/uploads';
+
+// List project assets
+assetsRoutes.get('/:projectId', (c) => {
+  const rows = db.select().from(assets).where(eq(assets.projectId, c.req.param('projectId'))).all();
+  return c.json(rows.map((r) => ({ ...r, url: `/api/assets/${r.projectId}/${r.id}` })).reverse());
+});
+
+// Upload (multipart)
+assetsRoutes.post('/:projectId', async (c) => {
+  const projectId = c.req.param('projectId');
+  const form = await c.req.formData();
+  const file = form.get('file') as File | null;
+  if (!file) return c.json({ error: 'file required' }, 400);
+  if (!ALLOWED_IMAGE_MIME.includes(file.type as (typeof ALLOWED_IMAGE_MIME)[number])) {
+    return c.json({ error: `Unsupported type: ${file.type}` }, 400);
+  }
+  if (file.size > MAX_UPLOAD_BYTES) return c.json({ error: 'Max 10MB' }, 400);
+  const assetTypeRaw = String(form.get('asset_type') || 'other_static');
+  if (!ASSET_TYPES.includes(assetTypeRaw as AssetType)) return c.json({ error: 'Invalid asset_type' }, 400);
+  const label = String(form.get('label') || '').trim();
+  const usageNote = String(form.get('usage_note') || '').trim();
+
+  const id = crypto.randomUUID();
+  const ext = path.extname(file.name) || mimeExt(file.type);
+  const filename = `${id.slice(0, 8)}-${sanitize(file.name.replace(/\.[^.]*$/, ''))}${ext}`;
+  const dir = path.join(UPLOADS_DIR, projectId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, filename), Buffer.from(await file.arrayBuffer()));
+  db.insert(assets).values({
+    id, projectId, filename, originalName: file.name, label, usageNote,
+    mimeType: file.type, assetType: assetTypeRaw, sizeBytes: file.size, createdAt: nowMs(),
+  }).run();
+  return c.json({ ok: true, id, url: `/api/assets/${projectId}/${id}` });
+});
+
+// Serve asset bytes
+assetsRoutes.get('/:projectId/:id', (c) => {
+  const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id'))).get();
+  if (!asset || asset.projectId !== c.req.param('projectId')) return c.json({ error: 'Not found' }, 404);
+  const fp = path.join(UPLOADS_DIR, asset.projectId, asset.filename);
+  if (!fs.existsSync(fp)) return c.json({ error: 'File missing' }, 404);
+  const ext = path.extname(asset.filename).toLowerCase();
+  const immutable = ext === '.svg' ? false : true; // svg may be edited? keep simple
+  c.header('Content-Type', asset.mimeType);
+  c.header('Cache-Control', immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
+  return c.body(fs.readFileSync(fp));
+});
+
+assetsRoutes.put('/:projectId/:id', async (c) => {
+  const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id'))).get();
+  if (!asset || asset.projectId !== c.req.param('projectId')) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<{ label?: string; usageNote?: string }>().catch(() => null);
+  db.update(assets).set({
+    label: body?.label !== undefined ? body.label.trim() : asset.label,
+    usageNote: body?.usageNote !== undefined ? body.usageNote.trim() : asset.usageNote,
+  }).where(eq(assets.id, asset.id)).run();
+  return c.json({ ok: true });
+});
+
+assetsRoutes.delete('/:projectId/:id', (c) => {
+  const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id'))).get();
+  if (!asset || asset.projectId !== c.req.param('projectId')) return c.json({ error: 'Not found' }, 404);
+  db.delete(assets).where(eq(assets.id, asset.id)).run();
+  try { fs.unlinkSync(path.join(UPLOADS_DIR, asset.projectId, asset.filename)); } catch { /* */ }
+  return c.json({ ok: true });
+});
+
+function sanitize(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'asset';
+}
+function mimeExt(mime: string): string {
+  const map: Record<string, string> = {
+    'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp',
+    'image/svg+xml': '.svg', 'image/gif': '.gif', 'image/x-icon': '.ico',
+  };
+  return map[mime] || '.bin';
+}
+
+import fs from 'node:fs';
+import path from 'node:path';

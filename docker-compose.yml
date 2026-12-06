@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    container_name: kanvasforge-app-1
+    # host network: 9router (127.0.0.1:20128) dianggap lokal -> tanpa API key
+    network_mode: host
+    environment:
+      - NODE_ENV=production
+      - KF_DATA_DIR=/data
+    volumes:
+      - kanvasforge-data:/data
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  kanvasforge-data:
