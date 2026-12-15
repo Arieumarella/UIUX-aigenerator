@@ -7,7 +7,9 @@ export type UserRole = 'admin' | 'editor' | 'viewer';
 export type JobType =
   | 'prd_questions' | 'prd_generate' | 'extract_plan' | 'plan_screens' | 'generate_screen'
   | 'generate_state' | 'apply_comments' | 'autofix' | 'compile_code' | 'chat_edit'
-  | 'generate_variations' | 'vision_to_ui';
+  | 'generate_variations' | 'vision_to_ui'
+  | 'extract_app_spec' | 'gen_app_db' | 'gen_app_api' | 'gen_app_client' | 'gen_app_infra'
+  | 'build_app';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export type AssetType = 'brand_logo' | 'content_image' | 'icon_svg' | 'background' | 'design_reference' | 'other_static';
 
@@ -124,3 +126,52 @@ export type HostToBridge =
   | { type: 'KF_UPDATE_TOKENS'; cssVars: Record<string, string>; darkMode: boolean }
   | { type: 'KF_HIGHLIGHT_UID'; uid: string | null }
   | { type: 'KF_RUN_LINT' };
+
+// ---- App Builder (output full-stack) ----
+export type AppPresetId = 'react-hono-pg' | 'next-hono-pg' | 'react-express-mysql' | 'html-supabase';
+
+export type AppFieldType =
+  | 'string' | 'text' | 'number' | 'boolean' | 'date' | 'enum' | 'json' | 'uuid' | 'relation';
+
+export interface AppEntityField {
+  name: string;
+  type: AppFieldType;
+  required?: boolean;
+  enumValues?: string[];
+  relationTo?: string;
+  note?: string;
+}
+
+export interface AppEntity {
+  name: string;
+  table: string;
+  description?: string;
+  fields: AppEntityField[];
+}
+
+export interface AppEndpoint {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  entity: string;
+  description: string;
+  auth: 'public' | 'user' | 'admin';
+}
+
+export interface AppPage {
+  slug: string;
+  title: string;
+  route: string;
+  type: 'list' | 'form' | 'detail' | 'dashboard' | 'auth' | 'marketing' | 'settings';
+  entity?: string;
+}
+
+export interface AppSpec {
+  appName: string;
+  description: string;
+  preset: AppPresetId;
+  auth: { strategy: 'session' | 'jwt' | 'supabase'; roles: string[] };
+  entities: AppEntity[];
+  endpoints: AppEndpoint[];
+  pages: AppPage[];
+  notes?: string;
+}

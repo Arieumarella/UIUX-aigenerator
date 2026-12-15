@@ -333,3 +333,161 @@ ${manifest.map((a) => `/api/assets/${a.projectId}/${a.id} -> ${a.filename}`).joi
 Requirements per system skill #07. Component structure: shared layout components for data-shared-part parts; one page/component per screen; idiomatic router links from data-nav; lucide icon imports for the target stack.
 Return STRICT JSON only: {"files":[{"path":"relative/path","content":"full file content"}]}`;
 }
+
+// ---- App Builder prompts (full-stack output) ----
+
+export function APP_SPEC_PROMPT(params: {
+  appName: string;
+  description: string;
+  platform: string;
+  presetId: string;
+  presetName: string;
+  screensDigest: string;
+  presetList: string;
+}): string {
+  return `You are designing the application contract (spec) that will be generated from an existing UI prototype.
+
+PROJECT: ${params.appName}${params.description ? ` — ${params.description}` : ''}
+PLATFORM: ${params.platform}
+TARGET PRESET: ${params.presetId} (${params.presetName})
+AVAILABLE PRESETS: ${params.presetList}
+
+EXISTING SCREENS (with headings, table columns, form fields and actions extracted from the design):
+${params.screensDigest || '(no screens yet — infer from project description)'}
+
+Rules:
+1. Derive 3-10 entities from the tables, forms, cards and domain copy actually present in the screens. Never invent unrelated modules.
+2. Every entity: PascalCase "name", snake_case plural "table", 3-12 "fields" (name, type one of string|text|number|boolean|date|enum|json|uuid|relation, required, enumValues, relationTo).
+3. Endpoints: CRUD per entity plus auth endpoints (register, login, logout, me, change-password) when auth strategy is not supabase. method GET/POST/PUT/PATCH/DELETE, path starting with "/", auth one of public|user|admin.
+4. Pages: one entry per existing screen (reuse its slug) plus auth pages when needed. type one of list|form|detail|dashboard|auth|marketing|settings; link "entity" when the page lists or edits an entity; "route" is the frontend path.
+5. Descriptions in the same language as the project description (Indonesian or English).
+6. No code, no markdown fences.
+
+Return STRICT JSON only:
+{"appName":"...","description":"1-2 sentences","auth":{"strategy":"session|jwt|supabase","roles":["admin","user"]},"entities":[{"name":"Product","table":"products","description":"...","fields":[{"name":"title","type":"string","required":true}]}],"endpoints":[{"method":"GET","path":"/api/products","entity":"Product","description":"...","auth":"user"}],"pages":[{"slug":"products","title":"Products","route":"/products","type":"list","entity":"Product"}],"notes":"optional"}`;
+}
+
+export function APP_DB_PROMPT(params: {
+  presetId: string;
+  presetBlock: string;
+  ownership: string;
+  spec: string;
+  projectName: string;
+}): string {
+  return `Generate the DATABASE layer for a ${params.presetId} application.
+
+PRESET: ${params.presetBlock}
+APP SPEC:
+${params.spec}
+
+YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
+Typical: db/schema.ts, db/client.ts, drizzle/0000_init.sql, db/seed.ts, drizzle.config.ts.
+
+Rules:
+1. One table per entity, exact "table" name from the spec. Columns: spec fields + id (uuid/text pk), created_at, updated_at, plus owner/user reference when the project uses auth.
+2. Types must match the dataset: text for string, text for text, integer/numeric for number, boolean, timestamp for date, json/jsonb for json, uuid for uuid, enum via check constraint or enum type, relation via foreign key with ON DELETE CASCADE.
+3. Include unique constraints for emails/slugs where the spec implies them, and indexes on foreign keys.
+4. Seed file: 5-10 realistic rows per entity using the project's domain (${params.projectName}), no lorem ipsum.
+5. Read connection string from process.env.DATABASE_URL only. Never hardcode credentials.
+6. Keep code minimal and runnable; no tests, no comments unless they clarify a non-obvious constraint.
+
+Return STRICT JSON only: {"files":[{"path":"db/schema.ts","content":"..."}]}`;
+}
+
+export function APP_API_PROMPT(params: {
+  presetId: string;
+  presetBlock: string;
+  ownership: string;
+  spec: string;
+  dbFiles: string;
+  projectName: string;
+}): string {
+  return `Generate the BACKEND/API layer for a ${params.presetId} application.
+
+PRESET: ${params.presetBlock}
+APP SPEC:
+${params.spec}
+
+DATABASE FILES ALREADY WRITTEN (mirror these names/types exactly):
+${params.dbFiles}
+
+YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
+Typical: server/index.ts, server/app.ts, server/env.ts, server/middleware/auth.ts, server/routes/<entity>.ts, server/routes/auth.ts, server/lib/validation.ts, server/lib/http.ts.
+
+Rules:
+1. Implement every endpoint in the spec and no extra business endpoints. RESTful paths exactly as written.
+2. Request validation with Zod on body/params/query. Return JSON errors {error:"..."} with correct status codes (400/401/403/404/409/422).
+3. Auth: hashed passwords (scrypt via node:crypto), session table or signed httpOnly cookie, middleware enforcing the spec's auth level (public|user|admin).
+4. Parameterized queries only (no string-built SQL). Enforce ownership: a user may only read/write their own rows unless role is admin.
+5. CORS limited to process.env.APP_ORIGIN, JSON body size limit, no stack traces in responses.
+6. Read all secrets from process.env (DATABASE_URL, SESSION_SECRET, APP_ORIGIN). Never hardcode.
+7. Export a single app instance so the entry file can listen on process.env.PORT.
+
+Return STRICT JSON only: {"files":[{"path":"server/index.ts","content":"..."}]}`;
+}
+
+export function APP_CLIENT_PROMPT(params: {
+  presetId: string;
+  presetBlock: string;
+  ownership: string;
+  spec: string;
+  screens: string;
+  tokensJson: string;
+  projectName: string;
+}): string {
+  return `Generate the FRONTEND layer for a ${params.presetId} application that consumes the generated REST API.
+
+PRESET: ${params.presetBlock}
+APP SPEC (routes, entities, auth):
+${params.spec}
+
+DESIGN TOKENS (use these exact values for colors, radius, fonts):
+${params.tokensJson || '{}'}
+
+SOURCE SCREENS — reuse structure, copy and section hierarchy from these digests:
+${params.screens}
+
+YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
+Typical: src/main.tsx, src/App.tsx, src/lib/api.ts, src/lib/auth.ts, src/components/*.tsx, src/pages/*.tsx.
+
+Rules:
+1. One page component per spec page, routed by its "route". Reuse the visual structure, headings and real copy of the matching source screen; replace placeholder rows with data fetched from the API.
+2. Tailwind utility classes only, responsive down to 390px, no horizontal overflow, visible hover/focus states, accessible labels and semantic landmarks.
+3. Handle the four states on every data view: loading skeleton, empty state, error with retry, success.
+4. Auth: login/register/logout flows wired to the API, session checked on boot, protected routes redirect to login.
+5. Centralize fetches in src/lib/api.ts with typed helpers; no scattered fetch calls, no mock data, no local JSON fixtures.
+6. Do not invent endpoints outside the spec. No console.log in production paths.
+
+Return STRICT JSON only: {"files":[{"path":"src/main.tsx","content":"..."}]}`;
+}
+
+export function APP_INFRA_PROMPT(params: {
+  presetId: string;
+  presetBlock: string;
+  ownership: string;
+  spec: string;
+  fileList: string;
+  projectName: string;
+}): string {
+  return `Generate the INFRASTRUCTURE + manifests for a ${params.presetId} application.
+
+PRESET: ${params.presetBlock}
+APP SPEC SUMMARY:
+${params.spec}
+
+FILES ALREADY GENERATED BY OTHER AGENTS (import from these, do not rewrite them):
+${params.fileList}
+
+YOUR FILES (only these paths): ${params.ownership}
+Required: package.json, README.md, .env.example, Dockerfile, compose.yaml, .gitignore${params.presetId === 'html-supabase' ? ', supabase/config snippet if needed' : ''}.
+
+Rules:
+1. package.json: exact "dependencies"/"devDependencies" needed by the generated code only; scripts for dev, build, start, db:migrate, db:seed. Node 22 engines. No lockfile content.
+2. Dockerfile: multi-stage, non-root user, production build, CMD starts the server (or static serve for html-supabase).
+3. compose.yaml: app service + database service with healthcheck and named volume; env_file .env; no secrets inline.
+4. .env.example: every variable the code reads (DATABASE_URL, SESSION_SECRET, PORT, APP_ORIGIN, plus stack specifics), with safe placeholder values.
+5. README.md: prerequisites, env setup, migrate + seed + dev + build + docker compose commands, default admin credentials note, and the API base URL. Same language as the project description.
+6. Production deploy guidance: reverse proxy/TLS note, backup command, health endpoint path (/api/health).
+
+Return STRICT JSON only: {"files":[{"path":"package.json","content":"..."}]}`;
+}

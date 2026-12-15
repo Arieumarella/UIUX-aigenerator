@@ -1,4 +1,4 @@
-import type { UserRole } from '../../../shared/types';
+import type { AppSpec, UserRole } from '../../../shared/types';
 
 // Typed fetch client
 export class ApiError extends Error {
@@ -231,4 +231,43 @@ export interface DesignTokensExportResponse {
     tailwindV3: string;
     w3cJson: string;
   };
+}
+
+export interface AppPresetRow {
+  id: string;
+  name: string;
+  frontend: string;
+  backend: string;
+  database: string;
+  orm: string;
+  auth: string;
+}
+
+export interface AppBuildStepRow {
+  key: 'db' | 'api' | 'client' | 'infra';
+  title: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  fileCount: number;
+  error?: string;
+}
+
+export interface AppBuildStateRow {
+  projectId: string;
+  presetId: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  currentStep: string;
+  steps: AppBuildStepRow[];
+  fileCount: number;
+  conflicts: string[];
+  warnings: string[];
+  jobId?: string;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface AppStateResponse {
+  projectId: string;
+  presetId: string;
+  spec: AppSpec | null;
+  state: AppBuildStateRow | null;
 }

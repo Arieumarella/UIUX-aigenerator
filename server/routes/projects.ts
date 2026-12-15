@@ -10,6 +10,8 @@ import { ensureProjectDna, extractDna } from '../services/skillEngine.js';
 import { insertComponentHtml, replaceElementByUid, replaceSharedPart, sanitizeAiHtml } from '../services/htmlDom.js';
 import { buildPrototypeZip } from '../services/prototypeBuilder.js';
 import { extractProjectDesignTokens } from '../services/designTokens.js';
+import { normalizeAppSpec } from '../services/appSpec.js';
+import { isAppPresetId } from '../../shared/appPresets.js';
 import type { Platform, TargetStack } from '../../shared/types.js';
 
 export const projectsRoutes = new Hono();
@@ -101,6 +103,8 @@ projectsRoutes.put('/:id', requireRole('admin', 'editor'), async (c) => {
       designTokensJson?: string;
       sitemapJson?: string;
       disabledSkillIdsJson?: string;
+      appStackPreset?: string;
+      appSpecJson?: string;
     }>()
     .catch(() => null);
   if (!body) return c.json({ error: 'Invalid body' }, 400);
@@ -132,6 +136,29 @@ projectsRoutes.put('/:id', requireRole('admin', 'editor'), async (c) => {
       patch.disabledSkillIdsJson = body.disabledSkillIdsJson;
     } catch {
       return c.json({ error: 'Invalid disabledSkillIdsJson' }, 400);
+    }
+  }
+  if (body.appStackPreset !== undefined) {
+    if (!isAppPresetId(body.appStackPreset)) return c.json({ error: 'Invalid appStackPreset' }, 400);
+    patch.appStackPreset = body.appStackPreset;
+  }
+  if (body.appSpecJson !== undefined) {
+    if (!body.appSpecJson.trim()) {
+      patch.appSpecJson = '';
+    } else {
+      try {
+        const parsed = JSON.parse(body.appSpecJson);
+        const { spec, errors } = normalizeAppSpec(parsed, {
+          presetId: project.appStackPreset,
+          appName: project.name,
+          description: project.description || '',
+        });
+        if (!spec) return c.json({ error: errors.join('; ') || 'Invalid appSpecJson' }, 400);
+        patch.appSpecJson = JSON.stringify(spec);
+        patch.appStackPreset = spec.preset;
+      } catch {
+        return c.json({ error: 'Invalid appSpecJson' }, 400);
+      }
     }
   }
   db.update(projects).set(patch).where(eq(projects.id, id)).run();
@@ -173,6 +200,8 @@ projectsRoutes.post('/:id/duplicate', requireRole('admin', 'editor'), (c) => {
       sharedLayout: project.sharedLayout,
       projectDnaHtml: project.projectDnaHtml,
       disabledSkillIdsJson: project.disabledSkillIdsJson,
+      appStackPreset: project.appStackPreset,
+      appSpecJson: project.appSpecJson,
       createdAt: ts,
       updatedAt: ts,
     })

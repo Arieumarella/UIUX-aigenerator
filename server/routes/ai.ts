@@ -12,10 +12,13 @@ import { composeSystemPrompt, ensureProjectDna, pickModelForJob } from '../servi
 import { getRouterConfig } from '../services/settingsService.js';
 import { replaceElementByUid, replaceSharedPart, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
 import { cancelBatch, getBatch, startBatch } from '../services/batchRunner.js';
+import { buildSpecContext, screensDigestForSpec } from '../services/appSpec.js';
+import { APP_PRESETS } from '../../shared/appPresets.js';
 import { cleanupOldExports } from '../services/bootstrap.js';
 import type { ChatMessage } from '../services/routerClient.js';
 import {
   APPLY_COMMENTS_PROMPT,
+  APP_SPEC_PROMPT,
   assetManifestFor,
   AUTOFIX_PROMPT,
   CHAT_EDIT_PROMPT,
@@ -77,6 +80,7 @@ const RESPONSE_JSON = new Set<JobType>([
   'chat_edit',
   'generate_variations',
   'compile_code',
+  'extract_app_spec',
 ]);
 
 const USER_PROMPT_HAS_SCREEN_HTML = new Set<JobType>([
@@ -405,6 +409,28 @@ aiRoutes.post('/start', async (c) => {
             { type: 'text', text: promptText },
             { type: 'image_url', image_url: { url: imageDataUrl, detail: 'high' } },
           ],
+        },
+      ];
+      break;
+    }
+    case 'extract_app_spec': {
+      const project = projectId ? requireProject(projectId) : null;
+      if (!project) return c.json({ error: 'projectId required' }, 400);
+      const ctx = buildSpecContext(project.id);
+      if (!ctx) return c.json({ error: 'Project not found' }, 404);
+      const preset = APP_PRESETS.find((p) => p.id === project.appStackPreset) || APP_PRESETS[0];
+      messages = [
+        {
+          role: 'user',
+          content: APP_SPEC_PROMPT({
+            appName: project.name,
+            description: project.description || '',
+            platform: project.platform,
+            presetId: preset.id,
+            presetName: preset.name,
+            screensDigest: screensDigestForSpec(ctx),
+            presetList: APP_PRESETS.map((p) => `${p.id} (${p.name})`).join(', '),
+          }),
         },
       ];
       break;

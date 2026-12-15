@@ -32,7 +32,15 @@ export function pickModelForJob(
     case 'chat_edit':
       return cfg.patcherModel || cfg.designerModel;
     case 'compile_code':
+    case 'gen_app_db':
+    case 'gen_app_api':
+    case 'gen_app_infra':
+    case 'build_app':
       return cfg.compilerModel;
+    case 'extract_app_spec':
+      return cfg.architectModel;
+    case 'gen_app_client':
+      return cfg.designerModel;
     default:
       return cfg.designerModel;
   }
@@ -106,6 +114,9 @@ const FAST_MODE_SKILL_IDS = new Set([
   '17-anthropic-aesthetic-direction',
 ]);
 
+// App-builder scopes must survive fast mode: a trimmed design prompt must not lose backend rules.
+const FAST_MODE_EXEMPT_SCOPES = new Set(['spec', 'db', 'api', 'client', 'infra']);
+
 function pickActiveSkills(
   scopes: string[],
   disabled: Set<string>,
@@ -132,7 +143,9 @@ function pickActiveSkills(
       if (!matchesContext) return false;
       if (!fastMode) return true;
       const isSpecialist = !tags.includes('always');
-      return s.isSystem === 0 || FAST_MODE_SKILL_IDS.has(s.id) || isSpecialist;
+      const scopesOfSkill = JSON.parse(s.taskScopesJson) as string[];
+      const isAppBuilderSkill = scopesOfSkill.some((sc) => FAST_MODE_EXEMPT_SCOPES.has(sc));
+      return s.isSystem === 0 || FAST_MODE_SKILL_IDS.has(s.id) || isSpecialist || isAppBuilderSkill;
     });
 }
 
@@ -225,6 +238,12 @@ const SCOPE_MAP: Record<JobType, string[]> = {
   autofix: ['autofix', 'patch'],
   chat_edit: ['generate', 'patch'],
   compile_code: ['compile'],
+  extract_app_spec: ['spec'],
+  gen_app_db: ['db'],
+  gen_app_api: ['api'],
+  gen_app_client: ['generate', 'compile', 'client'],
+  gen_app_infra: ['infra'],
+  build_app: [],
 };
 
 const ROLE_NAME: Record<JobType, string> = {
@@ -240,6 +259,12 @@ const ROLE_NAME: Record<JobType, string> = {
   autofix: 'Auto-Fix Linter',
   chat_edit: 'Interactive UI Editor',
   compile_code: 'Framework Compiler',
+  extract_app_spec: 'Application Architect',
+  gen_app_db: 'Database Engineer',
+  gen_app_api: 'Backend Engineer',
+  gen_app_client: 'Frontend Engineer',
+  gen_app_infra: 'DevOps Engineer',
+  build_app: 'App Assembler',
 };
 
 // ---- Project DNA extraction (regex + shared DOM heuristics, 0 tokens) ----

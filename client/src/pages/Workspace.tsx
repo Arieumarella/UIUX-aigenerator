@@ -27,6 +27,7 @@ const PrototypePlayerModal = lazy(() => import('../components/workspace/Prototyp
 const DesignTokensModal = lazy(() => import('../components/workspace/DesignTokensModal'));
 const VisionModal = lazy(() => import('../components/workspace/VisionModal'));
 const StreamingPreviewBoard = lazy(() => import('../components/workspace/StreamingPreviewBoard'));
+const AppBuildModal = lazy(() => import('../components/workspace/AppBuildModal'));
 
 function parseAiJsonClient(raw: string): unknown {
   let text = raw.trim();
@@ -73,6 +74,7 @@ export default function Workspace() {
   const [presentOpen, setPresentOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
   const [visionOpen, setVisionOpen] = useState(false);
+  const [appBuildOpen, setAppBuildOpen] = useState(false);
   const [diffSnapshot, setDiffSnapshot] = useState<SnapshotRow | null>(null);
   const [liveTokens, setLiveTokens] = useState<Record<string, string> | null>(null);
   const [navSlugs, setNavSlugs] = useState<string[]>([]);
@@ -944,6 +946,7 @@ export default function Workspace() {
         onToggleRight={() => setRightOpen((v) => !v)}
         onOpenPrd={() => setPrdOpen(true)}
         onOpenCode={() => setCodeOpen(true)}
+        onOpenApp={() => setAppBuildOpen(true)}
         onCancelJob={cancelJob}
       />
 
@@ -1335,6 +1338,13 @@ export default function Workspace() {
             assets={assets || []}
             onSuccessScreen={(id) => canvas.setActiveScreen(id)}
             onClose={() => setVisionOpen(false)}
+          />
+        )}
+        {appBuildOpen && canEdit && (
+          <AppBuildModal
+            projectId={project.id}
+            projectName={project.name}
+            onClose={() => setAppBuildOpen(false)}
           />
         )}
       </Suspense>

@@ -293,4 +293,155 @@ Triggered for public landing, marketing, home, pricing, and showcase pages:
 2. Strategic Trust & Proof Placement: position realistic partner logos, credible domain metrics, or grounded customer quotes immediately after the hero or adjacent to pricing/signup friction.
 3. Structured Narrative Rhythm: alternate dense product proof sections with focused Feature -> Tangible Benefit blocks (avoid monotonous identical 3-card repeats everywhere), concise objection-answering FAQ section, focused closing CTA banner, and a clean multi-column footer linking screens via \`data-nav\`.`,
   },
+  {
+    id: '24-app-spec-contract',
+    name: 'Application Spec Contract (entities, endpoints, pages)',
+    category: 'backend',
+    taskScopes: ['spec'],
+    contextTags: ['always'],
+    sortOrder: 24,
+    content: `# SKILL: Application Spec Contract
+Triggered when inferring the full-stack application contract from an existing UI prototype.
+1. Derive ONLY from evidence: tables (th => entity fields), forms (labels/placeholders => fields), KPI cards (=> metrics/dashboard), nav links (=> pages). Never invent modules absent from the screens.
+2. 3-10 entities: PascalCase name, snake_case plural table, 3-12 fields each. Mark required only where the UI implies mandatory input; use relation for foreign keys and name the target entity.
+3. Every field must map to a visible UI element or a standard system column (id, created_at, updated_at). No speculative columns.
+4. Endpoints: exactly one CRUD set per entity (list, read, create, update, delete) plus auth endpoints when a session strategy is used. auth level public|user|admin must reflect the screen (marketing/detail public, backoffice admin, personal data user).
+5. Pages: one per source screen, reusing its slug and route; type must match the screen (table => list, form => form, stats => dashboard).
+6. Return the spec only: no code, no prose outside the JSON object.`,
+  },
+  {
+    id: '25-schema-migration-safety',
+    name: 'Schema & Migration Safety',
+    category: 'backend',
+    taskScopes: ['db'],
+    contextTags: ['always'],
+    sortOrder: 25,
+    content: `# SKILL: Schema & Migration Safety
+1. Map spec types exactly: string->text/varchar, text->text, number->numeric/integer, boolean, date->timestamp, json->json/jsonb, uuid->uuid/text, enum->enum type or CHECK constraint, relation->foreign key.
+2. Every FK: ON DELETE CASCADE when child rows cannot outlive the parent, otherwise RESTRICT; always index the FK column.
+3. Unique constraints only where the spec implies them (email, slug, code). Never make a user-repeatable field unique.
+4. Every table: id primary key, created_at, updated_at. No nullable column unless the spec marks the field optional.
+5. Migrations are forward-only and idempotent (CREATE TABLE IF NOT EXISTS / guarded ALTER). Never DROP or rename columns in generated migrations.
+6. One file per concern (schema, client, migration, seed). No string-built SQL anywhere.`,
+  },
+  {
+    id: '26-seed-data-quality',
+    name: 'Seed Data Quality',
+    category: 'backend',
+    taskScopes: ['db'],
+    contextTags: ['always'],
+    sortOrder: 26,
+    content: `# SKILL: Seed Data Quality
+1. Seed 5-10 rows per entity using the project's own domain content (names, titles, prices, statuses that match the screens). Never lorem ipsum, never "Item 1".
+2. Insert in dependency order (parents first) and keep the seed idempotent with deterministic ids or onConflictDoNothing / INSERT OR IGNORE.
+3. Respect enum values and relations declared in the spec: no orphan FKs, no value outside the allowed enum list.
+4. Include at least one realistic edge row (long text, zero amount, or inactive status) so empty/long states are exercised.
+5. The seed script must run standalone and must never truncate existing data.
+6. Only seed the columns the UI displays plus relation keys.`,
+  },
+  {
+    id: '27-api-contract-zod',
+    name: 'API Contract & Zod Validation',
+    category: 'backend',
+    taskScopes: ['api'],
+    contextTags: ['always'],
+    sortOrder: 27,
+    content: `# SKILL: API Contract & Validation
+1. REST shape fixed by the spec: GET list, GET /:id, POST, PUT/PATCH /:id, DELETE /:id. No extra business routes.
+2. Validate body, params and query with Zod; reject unknown fields. Return {error:"message"} with 400 validation, 401 unauthenticated, 403 forbidden, 404 missing, 409 conflict, 422 semantic.
+3. List endpoints support limit/offset (default 20, max 100) and only the filters declared in the spec.
+4. Never leak driver/SQL errors or stack traces; log internally, return a stable message.
+5. One handler per route, async errors funneled into a single error middleware. No try/catch duplication per route.
+6. Responses: camelCase JSON, ISO-8601 dates, and never password, hash, or token fields.`,
+  },
+  {
+    id: '28-auth-session-hardening',
+    name: 'Auth & Session Hardening',
+    category: 'backend',
+    taskScopes: ['api'],
+    contextTags: ['always'],
+    sortOrder: 28,
+    content: `# SKILL: Auth & Session Hardening
+1. Passwords: scrypt or argon2 with a per-user salt, timingSafeEqual comparison, minimum 8 characters enforced server-side.
+2. Sessions: random 32-byte token, httpOnly + SameSite=Lax cookie, path=/, expiry stored in the database, logout deletes the row, expired sessions purged.
+3. Rate limit login and password reset per IP (5 failures / 15 minutes) returning 429 with Retry-After.
+4. Password change requires the current password; reset tokens are single-use and expire.
+5. Role checks live in server middleware, never only in the UI. A viewer must never reach a write route.
+6. Secrets come from process.env only; never log tokens, cookies, or password fields.`,
+  },
+  {
+    id: '29-ownership-idor-safety',
+    name: 'Ownership & Injection Safety',
+    category: 'backend',
+    taskScopes: ['api'],
+    contextTags: ['always'],
+    sortOrder: 29,
+    content: `# SKILL: Ownership & Injection Safety
+1. Only parameterized queries or ORM query builders. No string-built SQL, ever.
+2. Every read/update/delete of a user-owned row filters by the session user id (or admin role); return 404 rather than 403 for foreign rows to avoid IDOR probing.
+3. Whitelist writable fields per route; never spread the request body into an update (mass assignment).
+4. Ignore client-supplied ids, roles, prices, totals or timestamps on create/update unless the spec explicitly allows them.
+5. Logs contain ids and actions only: no PII, tokens, or full request bodies.
+6. Clamp pagination and sort inputs; sort columns come from a fixed allowlist.`,
+  },
+  {
+    id: '30-frontend-data-wiring',
+    name: 'Frontend Data Wiring & State Coverage',
+    category: 'craft',
+    taskScopes: ['client'],
+    contextTags: ['always'],
+    sortOrder: 30,
+    content: `# SKILL: Frontend Data Wiring
+1. No mock data, no local fixtures, no hardcoded arrays: every row comes from the typed API layer.
+2. Each data view implements four states: loading skeleton, empty (helpful copy + primary action), error (message + retry), success.
+3. Typed fetch helpers only; one place for base URL, credentials include, and error-to-message mapping. No scattered fetch calls.
+4. Mutations invalidate or update the exact affected query; optimistic updates must roll back on error.
+5. Protected routes check the session on boot and redirect to login without flicker.
+6. Preserve the visual structure, copy and hierarchy of the source design; replace only placeholder values with live data.`,
+  },
+  {
+    id: '31-file-output-hygiene',
+    name: 'Generated File Hygiene',
+    category: 'backend',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['always'],
+    sortOrder: 31,
+    content: `# SKILL: Generated File Hygiene
+1. Emit source files only: no lockfiles, node_modules, dist, .DS_Store, screenshots, binary or base64 payloads.
+2. Stay inside your assigned directory ownership; never rewrite a file another stage owns.
+3. No TODO, FIXME, "..." or placeholder implementations. Every file must be syntactically complete.
+4. Keep files focused: one module per concern, roughly under 200 lines. Split instead of emitting god-files.
+5. Import paths must match the generated tree exactly; use explicit extensions only where the stack requires them.
+6. package.json belongs to the infra stage: do not emit it from other stages.`,
+  },
+  {
+    id: '32-infra-deploy-contract',
+    name: 'Deployment Contract (Docker, env, migrations)',
+    category: 'backend',
+    taskScopes: ['infra'],
+    contextTags: ['always'],
+    sortOrder: 32,
+    content: `# SKILL: Deployment Contract
+1. Dockerfile: multi-stage (deps -> build -> runtime), non-root user, production CMD, no dev dependencies in the final image.
+2. compose.yaml: app + database services, healthchecks, named volume for data, env_file .env, restart unless-stopped, no inline secrets.
+3. .env.example lists every variable the code reads with safe placeholders; the app fails fast with a clear message when a required variable is missing.
+4. Migrations and seed run as explicit documented commands, not silently on boot.
+5. Provide /api/health returning status and version, plus a documented backup command for the database volume.
+6. README: prerequisites, env setup, migrate, seed, dev, build, docker compose up, default credentials note, reverse proxy/TLS note.`,
+  },
+  {
+    id: '33-observability-operability',
+    name: 'Observability & Operability',
+    category: 'backend',
+    taskScopes: ['api', 'infra'],
+    contextTags: ['always'],
+    sortOrder: 33,
+    content: `# SKILL: Observability & Operability
+1. Structured JSON logs with timestamp, level, request id, method, path, status, duration. No console.log left inside handlers.
+2. Propagate or generate a request id per call and include it in error responses for support correlation.
+3. Error middleware logs the stack internally and returns a generic message plus the request id.
+4. Expose readiness and liveness separately: liveness has no database dependency, readiness checks the database.
+5. Graceful shutdown: stop accepting connections, drain in-flight requests, close the database pool.
+6. Never log secrets, cookies, authorization headers, or bodies containing credentials.`,
+  },
 ];

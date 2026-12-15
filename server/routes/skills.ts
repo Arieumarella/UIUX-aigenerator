@@ -10,7 +10,7 @@ import { SKILL_CONTEXT_TAGS } from '../../shared/constants.js';
 export const skillsRoutes = new Hono();
 skillsRoutes.use('*', requireAuth);
 
-const VALID_SCOPES = new Set(['generate', 'patch', 'autofix', 'compile']);
+const VALID_SCOPES = new Set(['generate', 'patch', 'autofix', 'compile', 'spec', 'db', 'api', 'client', 'infra']);
 const VALID_CTX = new Set<string>(SKILL_CONTEXT_TAGS);
 const ALLOWED_IMPORT_HOSTS = new Set(['raw.githubusercontent.com', 'github.com', 'gist.githubusercontent.com']);
 

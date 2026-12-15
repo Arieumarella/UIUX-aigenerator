@@ -49,6 +49,8 @@ export const projects = sqliteTable('projects', {
   sharedLayout: text('shared_layout').notNull().default(''),
   projectDnaHtml: text('project_dna_html').notNull().default(''),
   disabledSkillIdsJson: text('disabled_skill_ids_json').notNull().default('[]'),
+  appStackPreset: text('app_stack_preset').notNull().default('react-hono-pg'),
+  appSpecJson: text('app_spec_json').notNull().default(''),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });

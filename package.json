@@ -10,7 +10,10 @@
     "build:client": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "build": "npm run typecheck && npm run build:client && npm run build:server",
-    "start": "node dist-server/server/index.js"
+    "start": "node dist-server/server/index.js",
+    "check:appspec": "tsx scripts/check-app-spec.ts",
+    "check:skills": "tsx scripts/check-skill-routing.ts",
+    "e2e:app": "node scripts/e2e-app-builder.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.4",

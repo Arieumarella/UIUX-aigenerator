@@ -45,7 +45,7 @@ const EMPTY: RouterConfig = {
   temperature: 0.4,
 };
 
-const SKILL_SCOPES = ['generate', 'patch', 'autofix', 'compile'] as const;
+const SKILL_SCOPES = ['generate', 'patch', 'autofix', 'compile', 'spec', 'db', 'api', 'client', 'infra'] as const;
 
 function skillCategoryStyle(category: string, isSystem: number): { label: string; cls: string } {
   if (category === 'anti-slop') {
@@ -56,6 +56,9 @@ function skillCategoryStyle(category: string, isSystem: number): { label: string
   }
   if (category === 'specialist') {
     return { label: 'Specialist', cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/25' };
+  }
+  if (category === 'backend') {
+    return { label: 'Backend', cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/25' };
   }
   if (!isSystem) {
     return { label: 'Custom', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25' };

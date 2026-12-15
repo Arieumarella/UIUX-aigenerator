@@ -1,7 +1,7 @@
 import {
   ChevronLeft, PanelLeft, PanelRight, Monitor, Tablet, Smartphone, Sun, Moon,
   Frame, FileText, Loader2, X, ZoomIn, ZoomOut, Code2, Undo2, Redo2,
-  SplitSquareHorizontal, Workflow, Columns2, LayoutGrid, Play,
+  SplitSquareHorizontal, Workflow, Columns2, LayoutGrid, Play, Rocket,
 } from 'lucide-react';
 import { useApp, useCanvas } from '../../lib/store';
 import type { ProjectFull, ScreenRow } from '../../lib/api';
@@ -31,6 +31,7 @@ interface Props {
   onToggleRight: () => void;
   onOpenPrd: () => void;
   onOpenCode: () => void;
+  onOpenApp: () => void;
   onCancelJob: () => void;
 }
 
@@ -57,6 +58,7 @@ export default function WorkspaceHeader({
   onToggleRight,
   onOpenPrd,
   onOpenCode,
+  onOpenApp,
   onCancelJob,
 }: Props) {
   const { theme, setTheme } = useApp();
@@ -302,6 +304,18 @@ export default function WorkspaceHeader({
           >
             <Code2 className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">Kode</span>
+          </button>
+        )}
+
+        {canEdit && (
+          <button
+            type="button"
+            className="kf-btn-outline !px-2.5 !py-1.5 !text-xs"
+            onClick={onOpenApp}
+            title="Build Aplikasi Full-Stack (frontend + backend + database + deploy)"
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Build App</span>
           </button>
         )}
 

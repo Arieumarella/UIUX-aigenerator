@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS projects (
   sitemap_json TEXT NOT NULL DEFAULT '[]', shared_layout TEXT NOT NULL DEFAULT '',
   project_dna_html TEXT NOT NULL DEFAULT '',
   disabled_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+  app_stack_preset TEXT NOT NULL DEFAULT 'react-hono-pg',
+  app_spec_json TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS screens (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -94,6 +96,12 @@ if (!projectCols.some((c) => c.name === 'shared_layout')) {
 const skillCols = sqlite.prepare('PRAGMA table_info(skills)').all() as { name: string }[];
 if (!skillCols.some((c) => c.name === 'context_tags_json')) {
   sqlite.exec(`ALTER TABLE skills ADD COLUMN context_tags_json TEXT NOT NULL DEFAULT '["always"]'`);
+}
+if (!projectCols.some((c) => c.name === 'app_stack_preset')) {
+  sqlite.exec("ALTER TABLE projects ADD COLUMN app_stack_preset TEXT NOT NULL DEFAULT 'react-hono-pg'");
+}
+if (!projectCols.some((c) => c.name === 'app_spec_json')) {
+  sqlite.exec("ALTER TABLE projects ADD COLUMN app_spec_json TEXT NOT NULL DEFAULT ''");
 }
 
 export const db = drizzle(sqlite, { schema });
