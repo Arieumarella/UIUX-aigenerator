@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { X, Save, Sparkles, Loader2, Dna, FileText, Palette, Sliders } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type ProjectFull, type SkillRow } from '../../lib/api';
-import { STYLE_PRESETS } from '../../../../shared/constants';
+import { PLATFORMS, STACKS, STYLE_PRESETS } from '../../../../shared/constants';
+import type { Platform, ProjectType, TargetStack } from '../../../../shared/types';
 import { FONT_PAIRINGS, resolveFontPairing } from '../../../../shared/fonts';
 import { toast } from '../../lib/toast';
 
@@ -101,6 +102,11 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
   })();
 
   const [tab, setTab] = useState<ModalTab>('prd');
+  const [name, setName] = useState(project.name || '');
+  const [description, setDescription] = useState(project.description || '');
+  const [projectType, setProjectType] = useState<ProjectType>(project.projectType || 'uiux');
+  const [platform, setPlatform] = useState<Platform>((project.platform as Platform) || 'web');
+  const [targetStack, setTargetStack] = useState<TargetStack>((project.targetStack as TargetStack) || 'html');
   const [prdMarkdown, setPrdMarkdown] = useState(project.prdMarkdown || '');
   const [stylePreset, setStylePreset] = useState(project.stylePreset || 'clean-saas');
   const [sharedLayout, setSharedLayout] = useState(project.sharedLayout || '');
@@ -126,6 +132,11 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
   const save = useMutation({
     mutationFn: () =>
       api.put(`/api/projects/${project.id}`, {
+        name: name.trim() || project.name,
+        description,
+        projectType,
+        platform,
+        targetStack,
         prdMarkdown,
         stylePreset,
         sharedLayout,
@@ -134,8 +145,9 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['project', project.id] });
+      qc.invalidateQueries({ queryKey: ['projects'] });
       onLiveTokens?.(null);
-      toast.success('PRD, Design Tokens & Skills tersimpan');
+      toast.success('Pengaturan project, PRD, Tokens & Skills tersimpan');
       onClose();
     },
     onError: (e: Error) => toast.error(e.message || 'Gagal menyimpan perubahan'),
@@ -153,6 +165,12 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
   const toggleProjectSkill = (skillId: string) => {
     setDisabledIds((prev) => (prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId]));
   };
+
+  const globalActiveSkills = (allSkills || []).filter((s) => s.isEnabled === 1);
+  const projectActiveSkills = globalActiveSkills.filter((s) => !disabledIds.includes(s.id));
+  const estProjectSkillTokens = Math.round(
+    projectActiveSkills.reduce((sum, s) => sum + (s.content?.length || 0), 0) / 4,
+  );
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={handleClose}>
@@ -202,6 +220,69 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {tab === 'prd' && (
             <>
+              <div className="rounded-xl border border-line bg-panel-subtle/40 p-4 space-y-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-fg-subtle">Identitas & Mode Project</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="kf-label">Nama Project</label>
+                    <input
+                      className="kf-input text-xs"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Nama project"
+                    />
+                  </div>
+                  <div>
+                    <label className="kf-label">Mode Project</label>
+                    <select
+                      className="kf-select text-xs"
+                      value={projectType}
+                      onChange={(e) => setProjectType(e.target.value as ProjectType)}
+                    >
+                      <option value="uiux">Hanya UI/UX Prototype</option>
+                      <option value="fullstack">Full-Stack Application Builder</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="kf-label">Platform</label>
+                    <select
+                      className="kf-select text-xs"
+                      value={platform}
+                      onChange={(e) => setPlatform(e.target.value as Platform)}
+                    >
+                      {PLATFORMS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="kf-label">Target Stack UI Kanvas</label>
+                    <select
+                      className="kf-select text-xs"
+                      value={targetStack}
+                      onChange={(e) => setTargetStack(e.target.value as TargetStack)}
+                    >
+                      {STACKS.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="kf-label">Deskripsi Singkat</label>
+                  <input
+                    className="kf-input text-xs"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Deskripsi tujuan project (opsional)"
+                  />
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="kf-label">Style Preset</label>
@@ -351,9 +432,20 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
 
           {tab === 'skills' && (
             <div className="space-y-2.5">
-              <p className="text-xs text-fg-muted">
-                Nonaktifkan skill tertentu hanya untuk project ini tanpa mengubah pengaturan global di Settings.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-fg-muted">
+                  Nonaktifkan skill tertentu hanya untuk project ini tanpa mengubah pengaturan global di Settings.
+                </p>
+                {allSkills && (
+                  <span
+                    className="kf-badge bg-panel-subtle border border-line text-[11px] font-mono text-fg-muted shrink-0"
+                    title="Total karakter seluruh skill aktif jika semuanya masuk prompt (~4 karakter/token)"
+                  >
+                    {projectActiveSkills.length}/{globalActiveSkills.length} aktif · maks ~
+                    {estProjectSkillTokens.toLocaleString('id-ID')} token
+                  </span>
+                )}
+              </div>
               {allSkills
                 ?.filter((s) => s.isEnabled === 1)
                 .map((s) => {

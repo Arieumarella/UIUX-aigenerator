@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { getJob, getLiveBuffer, cancelJob, bus } from '../services/jobRunner.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 
 export const jobsRoutes = new Hono();
 jobsRoutes.use('*', requireAuth);
@@ -22,8 +22,8 @@ jobsRoutes.get('/:id', (c) => {
   });
 });
 
-jobsRoutes.post('/:id/cancel', (c) => {
-  const ok = cancelJob(c.req.param('id'));
+jobsRoutes.post('/:id/cancel', requireRole('admin', 'editor'), (c) => {
+  const ok = cancelJob(c.req.param('id')!);
   return c.json({ ok, status: ok ? 'cancelling' : 'not_running' });
 });
 

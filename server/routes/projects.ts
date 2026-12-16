@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, sqlite, nowMs } from '../db/index.js';
+import { db, nextSnapshotVersion, sqlite, nowMs } from '../db/index.js';
 import { projects, screens, screenSnapshots, comments, assets, screenMessages, components } from '../db/schema.js';
 import { eq, asc, and } from 'drizzle-orm';
 import { requireAuth, requireRole } from '../middleware/auth.js';
@@ -12,13 +12,14 @@ import { buildPrototypeZip } from '../services/prototypeBuilder.js';
 import { extractProjectDesignTokens } from '../services/designTokens.js';
 import { normalizeAppSpec } from '../services/appSpec.js';
 import { isAppPresetId } from '../../shared/appPresets.js';
-import type { Platform, TargetStack } from '../../shared/types.js';
+import type { Platform, ProjectType, TargetStack } from '../../shared/types.js';
 
 export const projectsRoutes = new Hono();
 projectsRoutes.use('*', requireAuth);
 
 const VALID_PLATFORMS: Platform[] = ['web', 'mobile', 'desktop', 'responsive'];
 const VALID_STACKS: TargetStack[] = ['html', 'react', 'vue', 'svelte'];
+const VALID_PROJECT_TYPES: ProjectType[] = ['uiux', 'fullstack'];
 const UPLOADS_DIR = process.env.KF_UPLOADS_DIR || '/data/uploads';
 
 // ---- Projects CRUD ----
@@ -31,6 +32,9 @@ projectsRoutes.get('/', (c) => {
       platform: projects.platform,
       targetStack: projects.targetStack,
       stylePreset: projects.stylePreset,
+      projectType: projects.projectType,
+      appStackPreset: projects.appStackPreset,
+      appConfigJson: projects.appConfigJson,
       createdAt: projects.createdAt,
       updatedAt: projects.updatedAt,
     })
@@ -56,12 +60,26 @@ projectsRoutes.post('/', requireRole('admin', 'editor'), async (c) => {
       stylePreset?: string;
       prdMarkdown?: string;
       designTokensJson?: string;
+      projectType?: ProjectType;
+      appStackPreset?: string;
+      appConfigJson?: string;
     }>()
     .catch(() => null);
   const name = body?.name?.trim();
   if (!name) return c.json({ error: 'Name required' }, 400);
   if (!body?.platform || !VALID_PLATFORMS.includes(body.platform)) return c.json({ error: 'Invalid platform' }, 400);
   if (!body?.targetStack || !VALID_STACKS.includes(body.targetStack)) return c.json({ error: 'Invalid targetStack' }, 400);
+  const projectType: ProjectType = body.projectType && VALID_PROJECT_TYPES.includes(body.projectType) ? body.projectType : 'uiux';
+  const appStackPreset = body.appStackPreset && isAppPresetId(body.appStackPreset) ? body.appStackPreset : 'react-hono-pg';
+  let appConfigJson = '{}';
+  if (body.appConfigJson) {
+    try {
+      JSON.parse(body.appConfigJson);
+      appConfigJson = body.appConfigJson;
+    } catch {
+      return c.json({ error: 'Invalid appConfigJson' }, 400);
+    }
+  }
   let tokens = '{}';
   if (body.designTokensJson) {
     try {
@@ -82,6 +100,9 @@ projectsRoutes.post('/', requireRole('admin', 'editor'), async (c) => {
       stylePreset: body.stylePreset || 'clean-saas',
       prdMarkdown: body.prdMarkdown || '',
       designTokensJson: tokens,
+      projectType,
+      appStackPreset,
+      appConfigJson,
       createdAt: nowMs(),
       updatedAt: nowMs(),
     })
@@ -97,20 +118,32 @@ projectsRoutes.put('/:id', requireRole('admin', 'editor'), async (c) => {
     .json<{
       name?: string;
       description?: string;
+      platform?: Platform;
+      targetStack?: TargetStack;
       stylePreset?: string;
       prdMarkdown?: string;
       sharedLayout?: string;
       designTokensJson?: string;
       sitemapJson?: string;
       disabledSkillIdsJson?: string;
+      projectType?: ProjectType;
       appStackPreset?: string;
+      appConfigJson?: string;
       appSpecJson?: string;
     }>()
     .catch(() => null);
   if (!body) return c.json({ error: 'Invalid body' }, 400);
   const patch: Record<string, unknown> = { updatedAt: nowMs() };
   if (body.name?.trim()) patch.name = body.name.trim();
-  if (body.description !== undefined) patch.description = body.description;
+  if (body.description !== undefined) patch.description = body.description.trim() || null;
+  if (body.platform !== undefined) {
+    if (!VALID_PLATFORMS.includes(body.platform)) return c.json({ error: 'Invalid platform' }, 400);
+    patch.platform = body.platform;
+  }
+  if (body.targetStack !== undefined) {
+    if (!VALID_STACKS.includes(body.targetStack)) return c.json({ error: 'Invalid targetStack' }, 400);
+    patch.targetStack = body.targetStack;
+  }
   if (body.stylePreset) patch.stylePreset = body.stylePreset;
   if (body.prdMarkdown !== undefined) patch.prdMarkdown = body.prdMarkdown;
   if (body.sharedLayout !== undefined) patch.sharedLayout = body.sharedLayout;
@@ -138,9 +171,21 @@ projectsRoutes.put('/:id', requireRole('admin', 'editor'), async (c) => {
       return c.json({ error: 'Invalid disabledSkillIdsJson' }, 400);
     }
   }
+  if (body.projectType !== undefined) {
+    if (!VALID_PROJECT_TYPES.includes(body.projectType)) return c.json({ error: 'Invalid projectType' }, 400);
+    patch.projectType = body.projectType;
+  }
   if (body.appStackPreset !== undefined) {
     if (!isAppPresetId(body.appStackPreset)) return c.json({ error: 'Invalid appStackPreset' }, 400);
     patch.appStackPreset = body.appStackPreset;
+  }
+  if (body.appConfigJson !== undefined) {
+    try {
+      JSON.parse(body.appConfigJson);
+      patch.appConfigJson = body.appConfigJson;
+    } catch {
+      return c.json({ error: 'Invalid appConfigJson' }, 400);
+    }
   }
   if (body.appSpecJson !== undefined) {
     if (!body.appSpecJson.trim()) {
@@ -200,7 +245,9 @@ projectsRoutes.post('/:id/duplicate', requireRole('admin', 'editor'), (c) => {
       sharedLayout: project.sharedLayout,
       projectDnaHtml: project.projectDnaHtml,
       disabledSkillIdsJson: project.disabledSkillIdsJson,
+      projectType: project.projectType,
       appStackPreset: project.appStackPreset,
+      appConfigJson: project.appConfigJson,
       appSpecJson: project.appSpecJson,
       createdAt: ts,
       updatedAt: ts,
@@ -245,6 +292,13 @@ projectsRoutes.post('/:id/duplicate', requireRole('admin', 'editor'), (c) => {
     }
     return out;
   };
+
+  if (assetRewrites.length && project.projectDnaHtml) {
+    db.update(projects)
+      .set({ projectDnaHtml: rewriteUrls(project.projectDnaHtml) })
+      .where(eq(projects.id, newProjectId))
+      .run();
+  }
 
   for (const s of listScreens(sourceId)) {
     db.insert(screens)
@@ -379,12 +433,11 @@ projectsRoutes.put('/:id/screens/:screenId', requireRole('admin', 'editor'), asy
     if (safeHtml !== screen.htmlContent) {
       patch.htmlContent = safeHtml;
       if (screen.htmlContent && body.snapshotLabel) {
-        const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screenId)).all().length;
         db.insert(screenSnapshots)
           .values({
             id: crypto.randomUUID(),
             screenId,
-            versionNumber: last + 1,
+            versionNumber: nextSnapshotVersion(screenId),
             label: body.snapshotLabel,
             htmlContent: screen.htmlContent,
             statesJson: screen.statesJson,
@@ -526,12 +579,11 @@ projectsRoutes.post('/:id/screens/:screenId/patch-element', requireRole('admin',
   const patched = replaceElementByUid(screen.htmlContent, body.targetUid, safeElementHtml);
   if (!patched.found) return c.json({ error: `Element data-uid="${body.targetUid}" not found` }, 404);
 
-  const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screenId)).all().length;
   db.insert(screenSnapshots)
     .values({
       id: crypto.randomUUID(),
       screenId,
-      versionNumber: last + 1,
+      versionNumber: nextSnapshotVersion(screenId),
       label: `direct edit: ${body.targetUid}`,
       htmlContent: screen.htmlContent,
       statesJson: screen.statesJson,
@@ -546,12 +598,11 @@ projectsRoutes.post('/:id/screens/:screenId/patch-element', requireRole('admin',
       if (sib.id === screenId || !sib.htmlContent.trim()) continue;
       const sibRes = replaceSharedPart(sib.htmlContent, patched.sharedPart, safeElementHtml);
       if (!sibRes.replaced) continue;
-      const sibSnaps = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, sib.id)).all().length;
       db.insert(screenSnapshots)
         .values({
           id: crypto.randomUUID(),
           screenId: sib.id,
-          versionNumber: sibSnaps + 1,
+          versionNumber: nextSnapshotVersion(sib.id),
           label: `global direct edit: ${patched.sharedPart}`,
           htmlContent: sib.htmlContent,
           statesJson: sib.statesJson,
@@ -597,12 +648,11 @@ projectsRoutes.post('/:id/screens/:screenId/insert-component', requireRole('admi
   const nextHtml = sanitizeAiHtml(insertComponentHtml(screen.htmlContent, safeSnippet, body?.position || 'append', body?.targetUid));
 
   if (screen.htmlContent) {
-    const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screenId)).all().length;
     db.insert(screenSnapshots)
       .values({
         id: crypto.randomUUID(),
         screenId,
-        versionNumber: last + 1,
+        versionNumber: nextSnapshotVersion(screenId),
         label: `insert: ${compName}`,
         htmlContent: screen.htmlContent,
         statesJson: screen.statesJson,
@@ -639,12 +689,11 @@ projectsRoutes.post('/:id/screens/:screenId/snapshots/:snapId/restore', requireR
   if (!snap || !screen || snap.screenId !== screen.id || screen.projectId !== c.req.param('id')!) {
     return c.json({ error: 'Not found' }, 404);
   }
-  const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screen.id)).all().length;
   db.insert(screenSnapshots)
     .values({
       id: crypto.randomUUID(),
       screenId: screen.id,
-      versionNumber: last + 1,
+      versionNumber: nextSnapshotVersion(screen.id),
       label: 'before restore',
       htmlContent: screen.htmlContent,
       statesJson: screen.statesJson,

@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { db, nowMs } from '../db/index.js';
-import { assets } from '../db/schema.js';
+import { assets, projects } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { ALLOWED_IMAGE_MIME, MAX_UPLOAD_BYTES, ASSET_TYPES } from '../../shared/constants.js';
@@ -21,6 +23,8 @@ assetsRoutes.get('/:projectId', (c) => {
 // Upload (multipart)
 assetsRoutes.post('/:projectId', requireRole('admin', 'editor'), async (c) => {
   const projectId = c.req.param('projectId')!;
+  const project = db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).get();
+  if (!project) return c.json({ error: 'Project not found' }, 404);
   const form = await c.req.formData();
   const file = form.get('file') as File | null;
   if (!file) return c.json({ error: 'file required' }, 400);
@@ -88,6 +92,3 @@ function mimeExt(mime: string): string {
   };
   return map[mime] || '.bin';
 }
-
-import fs from 'node:fs';
-import path from 'node:path';

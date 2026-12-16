@@ -4,11 +4,19 @@ import { api } from '../lib/api';
 import { waitForJob } from '../lib/jobs';
 import { useApp } from '../lib/store';
 import { PLATFORMS, STACKS, STYLE_PRESETS } from '../../../shared/constants';
+import {
+  mapFrontendToTargetStack,
+  presetToFullstackConfig,
+  resolveBestPresetId,
+} from '../../../shared/appPresets';
+import type { FullstackStackConfig, ProjectType } from '../../../shared/types';
 import { FONT_PAIRINGS } from '../../../shared/fonts';
 import type { StarterTemplate } from '../lib/templates';
+import FullstackStackPicker from './FullstackStackPicker';
 import {
   X, Upload, FileText, ListChecks, Loader2, ArrowRight, ArrowLeft, Check, Sparkles,
   Globe, Smartphone, Laptop, Monitor, Palette, ChevronDown, ChevronUp, Image as ImageIcon,
+  Layers, Rocket,
 } from 'lucide-react';
 
 interface Question {
@@ -58,8 +66,10 @@ export default function PrdWizard({
   const [mode, setMode] = useState<'quiz' | 'paste'>(initialTemplate ? 'paste' : initialMode);
   const [name, setName] = useState(initialTemplate?.name || '');
   const [idea, setIdea] = useState(initialTemplate?.tagline || '');
+  const [projectType, setProjectType] = useState<ProjectType>('uiux');
   const [platform, setPlatform] = useState<string>(initialTemplate?.platform || 'responsive');
   const [stack, setStack] = useState<string>(initialTemplate?.stack || 'html');
+  const [fsConfig, setFsConfig] = useState<FullstackStackConfig>(() => presetToFullstackConfig('react-hono-pg'));
   const [stylePreset, setStylePreset] = useState(initialTemplate?.stylePreset || 'clean-saas');
   const [prdText, setPrdText] = useState(initialTemplate?.prdMarkdown || '');
   const [brandOpen, setBrandOpen] = useState(!!initialTemplate);
@@ -87,9 +97,31 @@ export default function PrdWizard({
     return () => URL.revokeObjectURL(url);
   }, [logoFile]);
 
+  const resolvedPresetId = resolveBestPresetId(fsConfig);
+  const effectiveTargetStack = projectType === 'fullstack' ? mapFrontendToTargetStack(fsConfig.frontend) : stack;
+
   const platformName = PLATFORMS.find((p) => p.id === platform)?.name || platform;
-  const stackName = STACKS.find((s) => s.id === stack)?.name || stack;
+  const stackName =
+    projectType === 'fullstack'
+      ? `${fsConfig.frontend} + ${fsConfig.backend} + ${fsConfig.database}`
+      : STACKS.find((s) => s.id === stack)?.name || stack;
   const styleName = STYLE_PRESETS.find((s) => s.id === stylePreset)?.name || stylePreset;
+
+  const buildStackContextLines = () => {
+    if (projectType !== 'fullstack') {
+      return `Tipe Project: Desain UI/UX\nPlatform: ${platformName}\nTech Stack UI/Export: ${stackName}\nGaya Visual: ${styleName}`;
+    }
+    return [
+      'Tipe Project: Aplikasi Full-Stack (UI/UX + Database + Backend API + Auth)',
+      `Platform: ${platformName}`,
+      `Frontend Framework: ${fsConfig.frontend}`,
+      `Backend / API Framework: ${fsConfig.backend}`,
+      `Database & ORM: ${fsConfig.database} (${fsConfig.orm})`,
+      `Strategi Autentikasi: ${fsConfig.authLabel}`,
+      `Fitur Teknis Wajib: ${fsConfig.features.join(', ') || 'CRUD & Validasi Zod'}`,
+      `Gaya Visual: ${styleName}`,
+    ].join('\n');
+  };
 
   const markStage = (key: string, status: Stage['status']) =>
     setStages((s) => s.map((x) => (x.key === key ? { ...x, status } : x)));
@@ -101,7 +133,7 @@ export default function PrdWizard({
       const res = await api.post<{ jobId: string }>('/api/ai/start', {
         jobType: 'prd_questions',
         input: {
-          initialContext: `Produk: ${name || '(tanpa nama)'}\nPlatform: ${platformName}\nTech stack: ${stackName}\nIde: ${idea}`,
+          initialContext: `Produk: ${name || '(tanpa nama)'}\n${buildStackContextLines()}\nIde: ${idea}`,
         },
       });
       const job = await waitForJob(res.jobId);
@@ -127,9 +159,9 @@ export default function PrdWizard({
       const res = await api.post<{ jobId: string }>('/api/ai/start', {
         jobType: 'prd_generate',
         input: {
-          answers: `Produk: ${name || '(tanpa nama)'}\nPlatform: ${platformName}\nStack: ${stackName}\n\n${answered}`,
+          answers: `Produk: ${name || '(tanpa nama)'}\n${buildStackContextLines()}\n\n${answered}`,
           platform,
-          stack,
+          stack: effectiveTargetStack,
         },
       });
       const job = await waitForJob(res.jobId);
@@ -169,14 +201,18 @@ export default function PrdWizard({
         '--font-heading': fontPair.heading,
         '--font-body': fontPair.body,
       });
+      const fullstackPayload: FullstackStackConfig = { ...fsConfig, presetId: resolvedPresetId };
       const project = await api.post<{ id: string }>('/api/projects', {
         name: title,
         description: idea.slice(0, 300),
         platform,
-        targetStack: stack,
+        targetStack: effectiveTargetStack,
         stylePreset,
         prdMarkdown: prdText,
         designTokensJson: tokensPayload,
+        projectType,
+        appStackPreset: resolvedPresetId,
+        appConfigJson: projectType === 'fullstack' ? JSON.stringify(fullstackPayload) : '{}',
       });
 
       if (logoFile) {
@@ -327,6 +363,63 @@ export default function PrdWizard({
               </div>
 
               <div>
+                <label className="kf-label">Jenis Project</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setProjectType('uiux')}
+                    className={`rounded-xl border p-3.5 text-left transition cursor-pointer flex items-start gap-3 ${
+                      projectType === 'uiux'
+                        ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-500/10 ring-1 ring-primary-500/30'
+                        : 'border-line bg-panel hover:border-line-strong'
+                    }`}
+                  >
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        projectType === 'uiux'
+                          ? 'bg-primary-600 text-white'
+                          : 'bg-panel-subtle text-fg-muted border border-line'
+                      }`}
+                    >
+                      <Layers className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-fg">Desain UI/UX Saja</div>
+                      <p className="text-[11px] text-fg-muted mt-0.5 leading-relaxed">
+                        Fokus wireframe, live canvas, prototype clickable, & export komponen UI.
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setProjectType('fullstack')}
+                    className={`rounded-xl border p-3.5 text-left transition cursor-pointer flex items-start gap-3 ${
+                      projectType === 'fullstack'
+                        ? 'border-primary-500 bg-primary-50/80 dark:bg-primary-500/10 ring-1 ring-primary-500/30'
+                        : 'border-line bg-panel hover:border-line-strong'
+                    }`}
+                  >
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        projectType === 'fullstack'
+                          ? 'bg-primary-600 text-white'
+                          : 'bg-panel-subtle text-fg-muted border border-line'
+                      }`}
+                    >
+                      <Rocket className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-fg">Aplikasi Full-Stack</div>
+                      <p className="text-[11px] text-fg-muted mt-0.5 leading-relaxed">
+                        UI/UX + arsitektur database, backend API, autentikasi, & export repo siap jalan.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div>
                 <label className="kf-label">Nama Project</label>
                 <input
                   className="kf-input"
@@ -357,28 +450,44 @@ export default function PrdWizard({
                 </div>
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="kf-label">Tech Stack Export</label>
-                  <select className="kf-select" value={stack} onChange={(e) => setStack(e.target.value)}>
-                    {STACKS.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+              {projectType === 'uiux' ? (
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="kf-label">Tech Stack UI / Export</label>
+                    <select className="kf-select" value={stack} onChange={(e) => setStack(e.target.value)}>
+                      {STACKS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="kf-label">Gaya Visual</label>
+                    <select className="kf-select" value={stylePreset} onChange={(e) => setStylePreset(e.target.value)}>
+                      {STYLE_PRESETS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="kf-label">Gaya Visual</label>
-                  <select className="kf-select" value={stylePreset} onChange={(e) => setStylePreset(e.target.value)}>
-                    {STYLE_PRESETS.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+              ) : (
+                <div className="space-y-3">
+                  <FullstackStackPicker value={fsConfig} onChange={setFsConfig} />
+                  <div>
+                    <label className="kf-label">Gaya Visual UI</label>
+                    <select className="kf-select text-xs" value={stylePreset} onChange={(e) => setStylePreset(e.target.value)}>
+                      {STYLE_PRESETS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Brand Kit Collapsible */}
               <div className="rounded-xl border border-line bg-panel-subtle/40 overflow-hidden">
@@ -583,6 +692,15 @@ export default function PrdWizard({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`kf-badge border ${
+                      projectType === 'fullstack'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-panel-subtle text-fg-muted border-line'
+                    }`}
+                  >
+                    {projectType === 'fullstack' ? 'Full-Stack App' : 'UI/UX Design'}
+                  </span>
                   <span className="kf-badge bg-primary-50 text-primary-700 dark:text-primary-400 border border-primary-200">
                     {platformName}
                   </span>

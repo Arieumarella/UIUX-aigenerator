@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { db, nowMs } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
-import { hashPassword, verifyPassword, createSession, destroySession, userCount } from '../services/authService.js';
+import { hashPassword, verifyPassword, createSession, destroySession, invalidateUserSessions, userCount } from '../services/authService.js';
 import { attachUser, requireAuth, rateLimit, clientIp } from '../middleware/auth.js';
 import { SESSION_COOKIE } from '../../shared/constants.js';
 
@@ -75,6 +75,7 @@ authRoutes.post('/change-password', requireAuth, async (c) => {
   }
   
   db.update(users).set({ passwordHash: hashPassword(body.newPassword) }).where(eq(users.id, user.id)).run();
+  invalidateUserSessions(user.id, c.get('sessionToken'));
   return c.json({ ok: true });
 });
 

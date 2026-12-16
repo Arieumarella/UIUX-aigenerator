@@ -444,4 +444,367 @@ Triggered when inferring the full-stack application contract from an existing UI
 5. Graceful shutdown: stop accepting connections, drain in-flight requests, close the database pool.
 6. Never log secrets, cookies, authorization headers, or bodies containing credentials.`,
   },
+  // ---- Universal Cross-Process Skills ("nempel di semua proses") ----
+  {
+    id: '34-universal-owasp-security',
+    name: 'Universal OWASP Security & Anti-Injection Guard',
+    category: 'universal',
+    taskScopes: ['generate', 'patch', 'compile', 'db', 'api', 'client', 'infra'],
+    contextTags: ['always'],
+    sortOrder: 34,
+    content: `# SKILL: Universal OWASP Security Guard (API & Web)
+1. BOLA/IDOR & Function Auth: Always verify resource ownership or role permissions server-side in use cases/controllers; never trust client-supplied user_id, role, or price.
+2. Injection Defense: Strictly use parameterized queries / prepared statements / ORM query builders. Never concatenate raw user input into SQL, NoSQL filters ($ne/$gt), or shell commands.
+3. XSS & Output Escaping: Never emit <script>, inline on* handlers, or javascript: URIs. Escape dynamic output contextually (JSX/Vue auto-escape, Blade {{ }}, CI4 esc(), CI3 html_escape()).
+4. DTO Filtering & Mass Assignment: Whitelist writable input fields and strip password hashes, internal tokens, and private keys from API responses.
+5. SSRF & Misconfiguration: Validate external URLs against allowlists, disable verbose stack traces in production responses, enforce strict CORS and security headers.`,
+  },
+  {
+    id: '35-universal-clean-architecture',
+    name: 'Universal Clean Architecture & Modularity',
+    category: 'universal',
+    taskScopes: ['compile', 'db', 'api', 'client'],
+    contextTags: ['always'],
+    sortOrder: 35,
+    content: `# SKILL: Universal Clean Architecture & Modularity
+1. Separation of Concerns: Keep controllers/routes thin (parse input -> call service/use case -> format HTTP response). Place business rules in dedicated service/domain modules and data access in repositories/models.
+2. Guard Clauses & Shallow Nesting: Use early returns for validation/auth failures instead of deep if/else pyramids.
+3. Single Source of Truth: Share validation schemas, entity field names, and response DTO shapes consistently across DB, API, and frontend client.
+4. Zero Dead Code or Placeholders: Never leave unused imports, commented-out blocks, console debug dumps, or stubbed methods.`,
+  },
+  {
+    id: '36-universal-performance-indexing',
+    name: 'Universal DB Indexing & Query Performance',
+    category: 'universal',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['always'],
+    sortOrder: 36,
+    content: `# SKILL: Universal DB Indexing & Query Performance
+1. Index All Keys & Scopes: Explicitly index every foreign key, unique business column (email, slug), and composite multi-tenant/ownership filter (e.g., tenant_id + resource_id or user_id + created_at).
+2. Prevent N+1 Queries: Always eager-load relationships (JOINs, with(), select_related/prefetch_related, populate selectively) instead of issuing queries inside loops.
+3. Bounded Queries: Enforce limit/offset or cursor pagination on every list endpoint (default 20, max 100). Avoid leading-wildcard LIKE '%term%' on large unindexed tables.
+4. Resource Efficiency: Use connection pooling, lean/read-only projections where supported, and compact assets so apps run smoothly even on constrained 512MB RAM hosts.`,
+  },
+  {
+    id: '37-universal-error-resilience',
+    name: 'Universal Error Resilience & UI State Coverage',
+    category: 'universal',
+    taskScopes: ['generate', 'compile', 'api', 'client'],
+    contextTags: ['always'],
+    sortOrder: 37,
+    content: `# SKILL: Universal Error Resilience & State Coverage
+1. Explicit Error Propagation: Never swallow exceptions silently or ignore error returns. Map validation, auth, not-found, and conflict failures to consistent HTTP codes (400/401/403/404/409/422) and stable JSON {error, code}.
+2. Complete Data-View States: Every screen or widget displaying async data MUST handle loading (skeleton), empty (helpful copy + CTA), error (clear message + retry), and success cleanly.
+3. Safe Parsing & Timeouts: Guard external API/JSON parsing against non-JSON responses, apply request timeouts, and disable submit buttons while mutations are in flight to prevent double writes.`,
+  },
+  {
+    id: '38-universal-ux-copy-i18n',
+    name: 'Universal Domain Copy & Form UX',
+    category: 'universal',
+    taskScopes: ['generate', 'patch', 'spec', 'client'],
+    contextTags: ['always'],
+    sortOrder: 38,
+    content: `# SKILL: Universal Domain Copy & Form UX
+1. Language Consistency: Match all headings, labels, navigation, validation messages, and sample seed data to the project's language (Indonesian or English) without awkward mixed jargon.
+2. Specific Actionable Copy: Use explicit verb+noun CTAs ("Simpan Produk", "Buat Pesanan") rather than generic "Submit"/"OK"; give form errors clear recovery instructions.
+3. Authentic Domain Content: Use realistic local names, currency formats (Rp / USD), dates, and domain metrics — never lorem ipsum or "Test Item 1".`,
+  },
+  // ---- Stack-Specific Skills ("nempel melekat sesuai stack yang dipakai") ----
+  {
+    id: '39-stack-laravel',
+    name: 'Stack Skill: Laravel 11+ & Modern PHP 8.2+',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:laravel'],
+    sortOrder: 39,
+    content: `# SKILL: Laravel 11+ & Modern PHP 8.2+ Standards
+1. Strict PHP & PSR-12: Declare \`declare(strict_types=1);\` at the top of PHP files, use typed properties, constructor promotion, enums in app/Enums/, and Laravel 11+ bootstrap/app.php conventions (no legacy Kernel.php).
+2. Requests & Controllers: Keep controllers thin; validate every input with FormRequest classes (\`$request->validated()\`) — NEVER use \`$request->all()\`. Pull authenticated user via \`$request->user()\`.
+3. Eloquent Discipline: Always define \`$fillable\` explicitly (never \`$guarded = []\`), use the \`casts(): array\` method on Models (not legacy \`$casts\`), use \`$user->items()->create(...)\` and \`whereBelongsTo()\`, and eager load with \`with()\` to avoid N+1.
+4. Authorization & Views: Enforce Policies/Gates for resource ownership; escape Blade output with \`{{ }}\`, include \`@csrf\` on forms, and use Sanctum or session middleware on protected routes.`,
+  },
+  {
+    id: '40-stack-codeigniter4',
+    name: 'Stack Skill: CodeIgniter 4 (PSR-4 & Filters)',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:ci4'],
+    sortOrder: 40,
+    content: `# SKILL: CodeIgniter 4 Best Practices
+1. Structure & Namespaces: Follow PSR-4 namespaces under \`App\\\` mapped in \`app/Config/Autoload.php\`. Extend \`BaseController\` or \`ResourceController\` for REST APIs.
+2. Models & Validation: Extend \`CodeIgniter\\Model\`; explicitly configure \`$table\`, \`$primaryKey\`, \`$allowedFields\`, \`$useTimestamps = true\`, and \`$validationRules\`. Always use Query Builder bindings — never concatenate SQL strings.
+3. Routing & Filters: Declare all routes cleanly in \`app/Config/Routes.php\`. Put auth, RBAC, CORS, and CSRF checks inside Filters (\`app/Filters/\` registered in \`app/Config/Filters.php\`), not duplicated in controller methods.
+4. Views & Errors: Escape every dynamic value in \`app/Views/\` using \`esc($val)\`; throw \`PageNotFoundException\` or handle \`DatabaseException\` cleanly without exposing SQL details.`,
+  },
+  {
+    id: '41-stack-codeigniter3',
+    name: 'Stack Skill: CodeIgniter 3 Security & Query Builder',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:ci3'],
+    sortOrder: 41,
+    content: `# SKILL: CodeIgniter 3 Best Practices
+1. Guard & Config: Keep \`defined('BASEPATH') OR exit('No direct script access allowed');\` on PHP files. Disable \`global_xss_filtering\` in \`config.php\`; enable \`csrf_protection = TRUE\` with \`csrf_regenerate = TRUE\` and use \`form_open()\`.
+2. Safe Query Builder: Always use CI3 Query Builder (\`$this->db->get_where\`, \`$this->db->where\`) or bound queries (\`$this->db->query($sql, [$param])\`). NEVER interpolate variables inside \`$this->db->query("... '$var'")\`.
+3. Database Config: Set \`'pconnect' => FALSE\` and \`'stricton' => TRUE\` in \`application/config/database.php\`, reading credentials via \`getenv()\`.
+4. Views & Validation: Escape all output in \`application/views/\` with \`html_escape($var)\` and validate POST payloads using \`$this->form_validation\`.`,
+  },
+  {
+    id: '42-stack-golang',
+    name: 'Stack Skill: Go (Gin / Fiber / Chi / Echo)',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:go'],
+    sortOrder: 42,
+    content: `# SKILL: Idiomatic Go Backend (Gin / Fiber / Chi / Echo)
+1. Explicit Error & Context Handling: NEVER ignore errors (\`_ =\`). Wrap errors with \`fmt.Errorf("op: %w", err)\`. Pass \`ctx context.Context\` as the first parameter to every DB/I/O function with timeouts.
+2. Gin Discipline: Set \`gin.SetMode(gin.ReleaseMode)\` in prod, bind with \`c.ShouldBindJSON()\` + \`go-playground/validator\` struct tags, register recovery + structured logger middleware at router root.
+3. Fiber Context Safety: NEVER retain or pass \`*fiber.Ctx\` into goroutines or async callbacks (Fiber pools and reuses Ctx); copy strings/slices synchronously before spawning work.
+4. Resilience & SQL: Use \`pgxpool\` / \`database/sql\` / \`GORM\` with parameterized queries, bounded connection pools, and graceful \`srv.Shutdown(ctx)\` on SIGINT/SIGTERM.`,
+  },
+  {
+    id: '43-stack-rust',
+    name: 'Stack Skill: Rust (Axum / Actix-web / SQLx)',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:rust'],
+    sortOrder: 43,
+    content: `# SKILL: Idiomatic Rust Backend (Axum / Actix / SQLx)
+1. Zero Panics in Prod: NEVER use \`.unwrap()\` or \`.expect()\` inside request handlers or DB paths. Propagate errors via \`?\` and a typed \`AppError\` enum (using \`thiserror\`) implementing \`IntoResponse\` / \`ResponseError\`.
+2. Async Runtime Safety: Never block the Tokio runtime with heavy CPU work or synchronous I/O; offload via \`tokio::task::spawn_blocking\`.
+3. Extractors & State: Share pools/config with \`State<Arc<AppState>>\` (Axum) or \`web::Data<AppState>\` (Actix). Place body extractors (\`Json<T>\`) last in Axum handler signatures.
+4. Allocations & Queries: Prefer \`&str\` and \`&[T]\` slices over unnecessary \`.clone()\`; use \`SQLx\` / \`SeaORM\` parameterized queries and \`serde\` + \`validator\` for input DTOs.`,
+  },
+  {
+    id: '44-stack-python-fastapi-django',
+    name: 'Stack Skill: Python 3.12+ (FastAPI / Django)',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:python'],
+    sortOrder: 44,
+    content: `# SKILL: Python 3.12+ (FastAPI / Django REST) Best Practices
+1. Layered Architecture & Typing: Separate \`routers -> services -> repositories\`. Enforce strict Python type hints and validate all payloads with Pydantic v2 models (or DRF Serializers) — never pass raw dicts as API contracts.
+2. FastAPI Async & DI: Use \`async def\` for async DB/HTTP I/O and standard \`def\` for sync/CPU work; inject DB sessions and current user via \`Depends()\`.
+3. Django ORM Discipline: Prevent N+1 queries using \`.select_related()\` and \`.prefetch_related()\`; wrap multi-step writes in \`transaction.atomic()\`.
+4. Config & Security: Load env vars with \`pydantic-settings\` or \`os.environ\` (never hardcoded defaults for secrets); pin dependencies cleanly in \`requirements.txt\`.`,
+  },
+  {
+    id: '45-stack-node-hono-drizzle',
+    name: 'Stack Skill: Node.js / TypeScript (Hono / Express / Drizzle / Zod)',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'infra'],
+    contextTags: ['stack:node'],
+    sortOrder: 45,
+    content: `# SKILL: Node.js & TypeScript Backend (Hono / Express / Drizzle / Zod)
+1. Strict TypeScript: Never use \`any\`; use \`unknown\` with Zod parsing or type guards. Prefer \`as const\` unions over native TS \`enum\`.
+2. Zod Single Source of Truth: Validate params, query, and JSON body via Zod (\`@hono/zod-validator\` or Express middleware) and boot-validate required \`process.env\` variables at startup.
+3. Drizzle Discipline: Use \`drizzle-kit generate\` migrations for production (never auto-run \`push\` in prod). Use Drizzle query builders or \`sql\` tagged templates — never string-interpolated SQL.
+4. Security & Lifecycle: Apply secure headers, strict CORS allowlist, body size limits, \`crypto.scrypt\` + \`timingSafeEqual\`, and graceful SIGTERM shutdown closing DB pools.`,
+  },
+  {
+    id: '46-stack-react-nextjs',
+    name: 'Stack Skill: React 19 & Next.js 15 App Router',
+    category: 'stack',
+    taskScopes: ['generate', 'compile', 'client'],
+    contextTags: ['stack:react', 'stack:nextjs'],
+    sortOrder: 46,
+    content: `# SKILL: React 19 & Next.js 15 App Router Standards
+1. Server vs Client Boundaries (Next.js): Default components to React Server Components (RSC); add \`'use client'\` ONLY when using hooks (\`useState\`, \`useEffect\`), browser APIs, or event listeners.
+2. Strict Component Typing: Define explicit prop interfaces, use \`React.ReactNode\` for children (avoid legacy \`JSX.Element\`), and never use \`any\`.
+3. Data & Effects Discipline: Centralize fetch calls in \`lib/api.ts\` with typed helpers, AbortController cleanup on unmount, and proper cache revalidation/invalidation on mutations.
+4. Clean Markup: Merge conditional Tailwind classes safely with \`clsx\` / \`tailwind-merge\` and extract repeated UI primitives cleanly.`,
+  },
+  {
+    id: '47-stack-vue-svelte',
+    name: 'Stack Skill: Vue 3 (Composition API) & Svelte 5 / SvelteKit',
+    category: 'stack',
+    taskScopes: ['generate', 'compile', 'client'],
+    contextTags: ['stack:vue', 'stack:svelte'],
+    sortOrder: 47,
+    content: `# SKILL: Vue 3 & Svelte 5 / SvelteKit Standards
+1. Vue 3 SFCs: Strictly use \`<script setup lang="ts">\`, \`ref()\` / \`computed()\`, typed \`defineProps<{...}>()\`, and \`defineEmits<{...}>()\` (never legacy Options API). Centralize global state in modular Pinia stores.
+2. Svelte 5 / SvelteKit: Use Svelte 5 runes (\`$state\`, \`$derived\`, \`$props\`), typed \`PageData\`/\`ActionData\`, and keep all secret env vars/DB access strictly inside \`+page.server.ts\` or \`+server.ts\`.
+3. Navigation & Forms: Use idiomatic \`<RouterLink>\` / \`<a href>\` client navigation and disable submit buttons while pending.`,
+  },
+  {
+    id: '48-stack-postgres-mysql-mariadb',
+    name: 'Stack Skill: PostgreSQL, MySQL 8 & MariaDB 11 Tuning',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'infra'],
+    contextTags: ['stack:postgres', 'stack:mysql'],
+    sortOrder: 48,
+    content: `# SKILL: PostgreSQL / MySQL / MariaDB Schema & Query Tuning
+1. Engine-Accurate Types: Use \`TIMESTAMPTZ\`, \`JSONB\` (with GIN index where queried), and \`UUID\`/\`BIGINT\` PKs in PostgreSQL; use \`InnoDB\` with \`utf8mb4_unicode_ci\`, \`DATETIME(3)\`, and explicit \`VARCHAR(n)\` lengths in MySQL 8 / MariaDB 11.
+2. Strict SQL & Transactions: Enable strict SQL mode, wrap multi-table mutations in explicit transactions, and enforce foreign keys with \`ON DELETE CASCADE\` or \`RESTRICT\`.
+3. Composite & Unique Indexes: Add composite indexes matching frequent \`WHERE tenant_id = ? AND ... ORDER BY\` clauses and unique indexes for natural keys.`,
+  },
+  {
+    id: '49-stack-sqlite-wal',
+    name: 'Stack Skill: SQLite / LibSQL WAL Mode & Concurrency',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'infra'],
+    contextTags: ['stack:sqlite'],
+    sortOrder: 49,
+    content: `# SKILL: SQLite / LibSQL Production Tuning
+1. Mandatory PRAGMAs on Boot: Always execute \`PRAGMA journal_mode = WAL;\`, \`PRAGMA synchronous = NORMAL;\`, \`PRAGMA foreign_keys = ON;\`, and \`PRAGMA busy_timeout = 5000;\` when opening the SQLite connection.
+2. Write Contention Safety: Keep write transactions short and atomic; never hold open transactions across external HTTP calls.
+3. Persistence in Containers: Store the SQLite database file inside a dedicated directory mounted to a named Docker volume (e.g. \`/data/app.db\`) and document backup via \`.backup\` / VACUUM INTO.`,
+  },
+  {
+    id: '50-stack-mongodb',
+    name: 'Stack Skill: MongoDB Document Modeling & Query Safety',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'infra'],
+    contextTags: ['stack:mongodb'],
+    sortOrder: 50,
+    content: `# SKILL: MongoDB & ODM (Mongoose / Beanie / Official Driver)
+1. Access-Pattern Modeling: Embed small bounded subdocuments read together; reference large or unbounded collections by ObjectId to prevent exceeding 16MB document limits.
+2. Schema & Index Discipline: Define explicit schema validation (\`required\`, \`enum\`, \`timestamps: true\`) and explicit indexes (\`{ email: 1 }\` unique, \`{ ownerId: 1, createdAt: -1 }\`) on startup/migration.
+3. NoSQL Injection & Memory Safety: Whitelist and coerce query filter fields strictly (reject raw \`$ne\`, \`$gt\`, \`$where\` objects from user input); use \`.lean()\` on read-only queries and bounded \`limit\`/\`skip\`.`,
+  },
+  {
+    id: '51-stack-supabase',
+    name: 'Stack Skill: Supabase PostgreSQL, RLS & Auth',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:supabase'],
+    sortOrder: 51,
+    content: `# SKILL: Supabase PostgreSQL & Row Level Security (RLS)
+1. Mandatory RLS: Enable \`ALTER TABLE ... ENABLE ROW LEVEL SECURITY;\` on every table in \`supabase/schema.sql\` and write explicit \`CREATE POLICY\` rules for SELECT/INSERT/UPDATE/DELETE using \`auth.uid() = user_id\`.
+2. Key Isolation: Expose ONLY \`SUPABASE_URL\` and \`SUPABASE_ANON_KEY\` to frontend code; NEVER place \`service_role\` keys in client bundles or public env files.
+3. Client Auth Flow: Initialize a single typed \`supabase\` client, subscribe to \`onAuthStateChange\`, and handle RLS permission errors gracefully in UI.`,
+  },
+  {
+    id: '52-stack-jvm-dotnet-rails-phoenix',
+    name: 'Stack Skill: Spring Boot / ASP.NET Core / Rails / Phoenix',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'client', 'infra'],
+    contextTags: ['stack:jvm-dotnet', 'stack:ruby-elixir'],
+    sortOrder: 52,
+    content: `# SKILL: Enterprise & Full-Stack Frameworks (Spring / .NET / Rails / Phoenix)
+1. Input Contracts: Validate DTOs/records at boundary (\`@Valid\` + Bean Validation in Spring, DataAnnotations/FluentValidation in .NET, Strong Parameters in Rails, Ecto Changesets in Phoenix).
+2. Dependency Injection & Persistence: Inject services via constructors, keep repositories transactional, and avoid exposing JPA/EF entity models directly without response DTO mappers.
+3. Operability: Expose \`/api/health\` readiness checks and multi-stage container builds with pinned runtime versions.`,
+  },
+  {
+    id: '53-stack-tailwind-ui-consistency',
+    name: 'Stack Skill: Tailwind CSS 4 & Token Consistency',
+    category: 'craft',
+    taskScopes: ['generate', 'patch', 'compile', 'client'],
+    contextTags: ['stack:tailwind'],
+    sortOrder: 53,
+    content: `# SKILL: Tailwind CSS 4 & Design Token Consistency
+1. Token-First Styling: Map brand primary, background, surface, border, and radius to CSS variables (\`var(--color-primary)\`, etc.) instead of scattering mismatched hex colors.
+2. Layout Discipline: Prefer responsive flex/grid utilities (\`min-w-0\`, \`gap-*\`, \`max-w-7xl\`) over brittle hardcoded pixel widths so mobile (390px) never overflows horizontally.
+3. Interactive Polish: Always include visible \`hover:\`, \`focus-visible:ring-2\`, disabled states, and clean \`dark:\` contrast pairs on buttons, inputs, and cards.`,
+  },
+  {
+    id: '54-universal-docker-multistage-hardening',
+    name: 'Universal Multi-Stage Docker & Compose Hardening',
+    category: 'universal',
+    taskScopes: ['infra'],
+    contextTags: ['always'],
+    sortOrder: 54,
+    content: `# SKILL: Multi-Stage Docker & Compose Hardening
+1. Multi-Stage Separation: Build/compile in a \`builder\` stage (copying dependency manifests before source for layer caching) and copy only compiled artifacts/prod deps into a slim runtime stage.
+2. Non-Root User: Create and switch to a dedicated non-root \`USER\` (with \`--chown\`) in the final runtime stage; never run production app processes as \`root\`.
+3. Healthchecks & Compose: Add explicit \`HEALTHCHECK\` on app & DB containers, use \`depends_on: { db: { condition: service_healthy } }\`, named persistent volumes, \`env_file: .env\`, and \`restart: unless-stopped\`.`,
+  },
+  {
+    id: '55-universal-saas-tables-forms-modals',
+    name: 'Universal SaaS Tables, Forms, Modals & Empty States',
+    category: 'craft',
+    taskScopes: ['generate', 'patch', 'compile', 'client'],
+    contextTags: ['always'],
+    sortOrder: 55,
+    content: `# SKILL: SaaS Tables, Forms, Modals & Empty States UX
+1. Data Tables: Weight column widths naturally (fluid primary titles, fixed metadata); align text left, numbers/currency right, status badges center; include search/filter toolbar, pagination, loading skeleton rows, and clear row actions.
+2. Forms & Validation: Link every \`<label htmlFor>\` explicitly, show helper text + inline error feedback (\`aria-invalid\`), and disable submit buttons with a spinner during submission to prevent duplicate writes.
+3. Modals & Drawers: Support \`Escape\` dismissal, scroll lock, visible focus rings, and explicit confirmation before destructive deletes.
+4. Actionable Empty States: Never render a bare "0 results" text; provide an icon, helpful explanation, and primary CTA button.`,
+  },
+  {
+    id: '56-stack-htmx-alpine-livewire-inertia',
+    name: 'Stack Skill: HTMX + Alpine / Livewire 3 / Inertia.js',
+    category: 'stack',
+    taskScopes: ['generate', 'compile', 'client', 'api'],
+    contextTags: ['stack:htmx', 'stack:livewire', 'stack:inertia'],
+    sortOrder: 56,
+    content: `# SKILL: Hybrid Server-Driven UI (HTMX / Alpine / Livewire / Inertia)
+1. HTMX + Alpine.js: Let HTMX handle network swaps returning HTML partials (\`hx-target\`, \`hx-swap\`, \`hx-indicator\`, \`hx-boost\`), while Alpine \`x-data\` handles purely local UI state (modals, dropdowns, tabs).
+2. Laravel Livewire 3: Use \`#[Validate]\` PHP attributes, prefer deferred \`wire:model\` or \`.blur\` (avoid noisy \`.live\` on every keystroke), authorize inside actions via Policies, and use \`wire:loading\` indicators.
+3. Inertia.js: Keep controllers slim returning \`Inertia::render()\`, wrap expensive props in lazy closures, and use Inertia \`useForm\` for loading state and server validation error bags.`,
+  },
+  {
+    id: '57-stack-angular-astro-solid',
+    name: 'Stack Skill: Angular 19 / Astro 5 / SolidJS',
+    category: 'stack',
+    taskScopes: ['generate', 'compile', 'client'],
+    contextTags: ['stack:angular', 'stack:astro', 'stack:solid'],
+    sortOrder: 57,
+    content: `# SKILL: Modern Angular 19, Astro 5 & SolidJS Standards
+1. Angular 18/19: Use standalone components (no \`NgModule\`), Angular Signals (\`signal\`, \`computed\`), \`ChangeDetectionStrategy.OnPush\`, lazy \`loadComponent\` routes, and Reactive Forms.
+2. Astro 5: Keep static layouts zero-JS by default; attach \`client:load\` or \`client:visible\` only to genuinely interactive island components.
+3. SolidJS / SolidStart: Use \`createSignal\`/\`createResource\` without destructuring reactive props so fine-grained reactivity stays intact.`,
+  },
+  {
+    id: '58-stack-redis-cache-ratelimit',
+    name: 'Stack Skill: Redis Caching, Rate Limiting & Sessions',
+    category: 'stack',
+    taskScopes: ['db', 'api', 'infra'],
+    contextTags: ['stack:redis'],
+    sortOrder: 58,
+    content: `# SKILL: Redis Caching, Rate Limiting & Session Patterns
+1. Cache-Aside with Jitter: Always set a TTL plus random jitter on cached keys to prevent memory bloat and thundering-herd stampedes; invalidate explicitly on mutations.
+2. Never Block Event Loop: NEVER run \`KEYS *\` in production — use \`SCAN\` or structured Redis Hashes (\`HSET\`/\`HGETALL\`) with clear key namespaces (\`app:entity:id\`).
+3. Atomic Rate Limiting & Sessions: Use \`INCR\`+\`EXPIRE\` or \`ZSET\` sliding windows for auth/API rate limits and configure Redis password/ACL via environment variables.`,
+  },
+  {
+    id: '59-stack-bootstrap-ui',
+    name: 'Stack Skill: Bootstrap 5.3 Clean Admin & Responsive Views',
+    category: 'stack',
+    taskScopes: ['generate', 'patch', 'compile', 'client'],
+    contextTags: ['stack:bootstrap'],
+    sortOrder: 59,
+    content: `# SKILL: Bootstrap 5.3 Clean Admin & Responsive Views
+1. Grid & Spacing: Structure layouts with \`.container-fluid\`, \`.row g-3\`, and responsive \`.col-12 .col-md-6 .col-lg-4\` breakpoints; wrap tables in \`.table-responsive\`.
+2. Forms & Feedback: Use \`.form-label\`, \`.form-control\`, \`.form-select\`, and \`.is-invalid\` + \`.invalid-feedback\` for validation; use \`.btn\` variants and \`.badge\` consistently.
+3. Cards & Modals: Keep clean \`.card shadow-sm border-0\` wrappers and accessible \`.modal\` attributes (\`aria-labelledby\`, \`data-bs-dismiss\`).`,
+  },
+  {
+    id: '60-universal-api-docs-smoke-verify',
+    name: 'Universal Smoke Verification & API Contract Docs',
+    category: 'universal',
+    taskScopes: ['api', 'infra'],
+    contextTags: ['always'],
+    sortOrder: 60,
+    content: `# SKILL: API Contract Docs & Smoke Verification
+1. Runnable Smoke Checklist: Include a concise "Smoke Check" section in \`README.md\` with exact \`curl\` commands verifying \`/api/health\`, auth register/login, and one authenticated CRUD create+list roundtrip.
+2. OpenAPI / Endpoint Index: Document every route, method, auth requirement, request body fields, and response status codes clearly (or expose \`/api/docs\` / \`openapi.json\` when OpenAPI docs are requested).`,
+  },
+  {
+    id: '61-design-taste-frontend',
+    name: 'Design Taste Frontend (Leonxlnx/taste-skill)',
+    category: 'anti-slop',
+    taskScopes: ['generate', 'patch', 'autofix', 'compile', 'client'],
+    contextTags: ['always'],
+    sortOrder: 61,
+    content: `# SKILL: Design Taste Frontend (Leonxlnx/taste-skill)
+Distilled from \`Leonxlnx/taste-skill\` (\`design-taste-frontend\`) to eliminate generic AI UI slop across all frontend views:
+1. Calibrate the 3 Dials silently from the brief (default baseline 8, 6, 4):
+   - \`DESIGN_VARIANCE\` (1–10): Enterprise/banking/admin -> 2–4 (clean structured grids); SaaS/marketing/consumer -> 6–8 (asymmetric 50/50 splits, varied \`2fr 1fr\` column ratios, zero monotonous 3-equal-card rows).
+   - \`MOTION_INTENSITY\` (1–10): Data/admin -> 2–4 (crisp hover/active transitions); landing/consumer -> 5–6 (purposeful hero entrance & smooth hover lifts, zero gimmicky float/blob loops).
+   - \`VISUAL_DENSITY\` (1–10): Landing/marketing -> 3–5 (generous negative space); dashboards/CRUD -> 7–9 (compact rows, aligned badges, tight vertical rhythm).
+2. Hero & Above-the-Fold Discipline:
+   - Hero MUST fit cleanly within the initial viewport without cutting off the primary CTA. Headline max 2 lines on desktop, subtext <= 20 words (3–4 lines max).
+   - Avoid centered-hero templates when \`DESIGN_VARIANCE > 4\`: prefer asymmetric split heroes or left-aligned manifesto + right product UI fragment/visual.
+   - Maintain equal left/right content margins across all sections with clean viewport proportions.
+3. Anti-Card-Slop & Materiality:
+   - NEVER use the cliché "3 equal white cards with centered icons" layout or stack heavy grey drop shadows (\`shadow-sm\`/\`shadow-md\`) on every element.
+   - Replace redundant card wrappers in dense dashboards with \`border-t\`, \`divide-y\`, hairline \`1px\` borders, and crisp negative space. Inside software/feature showcase blocks, include authentic inline UI fragments or clean structural visuals rather than abstract blobs.
+4. Color ("Lila Ban") & Typography Discipline:
+   - Ban random bleeding purple/indigo hero gradients, neon button glows, and amorphous mesh blobs. Anchor UIs in crisp neutral surfaces (Zinc/Slate/Stone) with one high-contrast primary accent (\`var(--color-primary)\`).
+   - Avoid generic default \`Inter\` on creative/editorial brand pages (favor distinctive grotesk/sans pairings from Project Design Tokens such as Geist, Plus Jakarta Sans, Outfit, Space Grotesk); ban Serif fonts on clean software dashboards.
+   - Enforce tight display tracking (\`tracking-tight\`), clear font-weight contrast, and ZERO em-dashes (\`—\`) in UI headlines, body copy, buttons, or captions (use commas, periods, or colons instead).`,
+  },
 ];

@@ -342,6 +342,7 @@ export function APP_SPEC_PROMPT(params: {
   platform: string;
   presetId: string;
   presetName: string;
+  stackDetails?: string;
   screensDigest: string;
   presetList: string;
 }): string {
@@ -350,7 +351,7 @@ export function APP_SPEC_PROMPT(params: {
 PROJECT: ${params.appName}${params.description ? ` — ${params.description}` : ''}
 PLATFORM: ${params.platform}
 TARGET PRESET: ${params.presetId} (${params.presetName})
-AVAILABLE PRESETS: ${params.presetList}
+${params.stackDetails ? `CHOSEN STACK DETAILS:\n${params.stackDetails}\n` : ''}AVAILABLE PRESETS: ${params.presetList}
 
 EXISTING SCREENS (with headings, table columns, form fields and actions extracted from the design):
 ${params.screensDigest || '(no screens yet — infer from project description)'}
@@ -371,76 +372,89 @@ export function APP_DB_PROMPT(params: {
   presetId: string;
   presetBlock: string;
   ownership: string;
+  dbTips?: string;
+  isMongo?: boolean;
   spec: string;
   projectName: string;
 }): string {
-  return `Generate the DATABASE layer for a ${params.presetId} application.
+  const schemaRules = params.isMongo
+    ? `1. One collection/model per entity, using exact "table" collection name from the spec. Include typed schema/validation rules, required fields, enum checks, timestamps (created_at, updated_at), and owner reference when auth is used.
+2. Create explicit indexes (unique on emails/slugs where implied, and indexes on relation/foreign ObjectIds/refs). Do NOT write SQL CREATE TABLE.`
+    : `1. One table per entity, exact "table" name from the spec. Columns: spec fields + id primary key, created_at, updated_at, plus owner/user reference when the project uses auth.
+2. Types must match the chosen database & ORM: string/text, integer/numeric, boolean, timestamp/datetime, json/jsonb, uuid/char(36), enum via enum/CHECK constraint, relation via foreign key with ON DELETE CASCADE.
+3. Include unique constraints for emails/slugs where the spec implies them, and indexes on foreign keys.`;
 
-PRESET: ${params.presetBlock}
+  return `Generate the DATABASE layer for a ${params.presetId} / custom-stack application.
+
+STACK CONFIGURATION:
+${params.presetBlock}
 APP SPEC:
 ${params.spec}
 
 YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
-Typical: db/schema.ts, db/client.ts, drizzle/0000_init.sql, db/seed.ts, drizzle.config.ts.
+${params.dbTips || 'Typical: db/schema.ts, db/client.ts, drizzle/0000_init.sql, db/seed.ts, drizzle.config.ts.'}
 
 Rules:
-1. One table per entity, exact "table" name from the spec. Columns: spec fields + id (uuid/text pk), created_at, updated_at, plus owner/user reference when the project uses auth.
-2. Types must match the dataset: text for string, text for text, integer/numeric for number, boolean, timestamp for date, json/jsonb for json, uuid for uuid, enum via check constraint or enum type, relation via foreign key with ON DELETE CASCADE.
-3. Include unique constraints for emails/slugs where the spec implies them, and indexes on foreign keys.
-4. Seed file: 5-10 realistic rows per entity using the project's domain (${params.projectName}), no lorem ipsum.
-5. Read connection string from process.env.DATABASE_URL only. Never hardcode credentials.
-6. Keep code minimal and runnable; no tests, no comments unless they clarify a non-obvious constraint.
+${schemaRules}
+4. Seed file: 5-10 realistic rows per entity using the project's domain (${params.projectName}), no lorem ipsum. Make seed idempotent.
+5. Read database connection details from environment variables only (matching the chosen language's env mechanism). Never hardcode credentials.
+6. Follow idiomatic conventions for the chosen database & ORM strictly. Keep code minimal and runnable; no tests.
 
-Return STRICT JSON only: {"files":[{"path":"db/schema.ts","content":"..."}]}`;
+Return STRICT JSON only: {"files":[{"path":"relative/path","content":"..."}]}`;
 }
 
 export function APP_API_PROMPT(params: {
   presetId: string;
   presetBlock: string;
   ownership: string;
+  apiTips?: string;
   spec: string;
   dbFiles: string;
   projectName: string;
 }): string {
-  return `Generate the BACKEND/API layer for a ${params.presetId} application.
+  return `Generate the BACKEND/API layer for a ${params.presetId} / custom-stack application.
 
-PRESET: ${params.presetBlock}
+STACK CONFIGURATION:
+${params.presetBlock}
 APP SPEC:
 ${params.spec}
 
-DATABASE FILES ALREADY WRITTEN (mirror these names/types exactly):
+DATABASE FILES ALREADY WRITTEN (mirror these names/models/tables/columns exactly):
 ${params.dbFiles}
 
 YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
-Typical: server/index.ts, server/app.ts, server/env.ts, server/middleware/auth.ts, server/routes/<entity>.ts, server/routes/auth.ts, server/lib/validation.ts, server/lib/http.ts.
+${params.apiTips || 'Typical: server/index.ts, server/app.ts, server/env.ts, server/middleware/auth.ts, server/routes/<entity>.ts, server/routes/auth.ts, server/lib/validation.ts.'}
 
 Rules:
-1. Implement every endpoint in the spec and no extra business endpoints. RESTful paths exactly as written.
-2. Request validation with Zod on body/params/query. Return JSON errors {error:"..."} with correct status codes (400/401/403/404/409/422).
-3. Auth: hashed passwords (scrypt via node:crypto), session table or signed httpOnly cookie, middleware enforcing the spec's auth level (public|user|admin).
-4. Parameterized queries only (no string-built SQL). Enforce ownership: a user may only read/write their own rows unless role is admin.
-5. CORS limited to process.env.APP_ORIGIN, JSON body size limit, no stack traces in responses.
-6. Read all secrets from process.env (DATABASE_URL, SESSION_SECRET, APP_ORIGIN). Never hardcode.
-7. Export a single app instance so the entry file can listen on process.env.PORT.
+1. Implement EVERY endpoint in the spec using idiomatic patterns of the chosen backend framework (e.g., Laravel Controllers/Routes, CI3/CI4 Controllers/Models, Go Gin/Fiber handlers, Rust Axum/Actix routers, FastAPI routers, Hono/Express routes). RESTful paths exactly as written.
+2. Strict request validation using the chosen stack's native/idiomatic validator (Zod, FormRequest, CI validation, go-playground/validator, serde+validator, Pydantic). Return JSON errors {error:"..."} with proper HTTP status codes (400/401/403/404/409/422).
+3. Auth: secure password hashing (bcrypt/argon2/scrypt), session/JWT/framework-native auth middleware enforcing the spec's auth level (public|user|admin).
+4. Parameterized queries / ORM query builders only (no string-concatenated SQL or unvalidated NoSQL filter injection). Enforce ownership: users may only read/write their own rows unless role is admin.
+5. CORS configured via env (e.g. APP_ORIGIN / CORS_ORIGIN), request size limits, no stack traces leaked in responses.
+6. Read all secrets and DB config from environment variables only. Never hardcode.
+7. Include a clean health endpoint (/api/health) and clean application entrypoint / router registration.
 
-Return STRICT JSON only: {"files":[{"path":"server/index.ts","content":"..."}]}`;
+Return STRICT JSON only: {"files":[{"path":"relative/path","content":"..."}]}`;
 }
 
 export function APP_CLIENT_PROMPT(params: {
   presetId: string;
   presetBlock: string;
   ownership: string;
+  clientTips?: string;
   spec: string;
+  apiFiles?: string;
   screens: string;
   tokensJson: string;
   projectName: string;
 }): string {
-  return `Generate the FRONTEND layer for a ${params.presetId} application that consumes the generated REST API.
+  return `Generate the FRONTEND layer for a ${params.presetId} / custom-stack application that integrates cleanly with the backend.
 
-PRESET: ${params.presetBlock}
+STACK CONFIGURATION:
+${params.presetBlock}
 APP SPEC (routes, entities, auth):
 ${params.spec}
-
+${params.apiFiles ? `\nBACKEND/API FILES ALREADY WRITTEN (match these exact routes, params & JSON shapes):\n${params.apiFiles}\n` : ''}
 DESIGN TOKENS (use these exact values for colors, radius, fonts):
 ${params.tokensJson || '{}'}
 
@@ -448,46 +462,48 @@ SOURCE SCREENS — reuse structure, copy and section hierarchy from these digest
 ${params.screens}
 
 YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
-Typical: src/main.tsx, src/App.tsx, src/lib/api.ts, src/lib/auth.ts, src/components/*.tsx, src/pages/*.tsx.
+${params.clientTips || 'Typical: src/main.tsx, src/App.tsx, src/lib/api.ts, src/lib/auth.ts, src/components/*.tsx, src/pages/*.tsx.'}
 
 Rules:
-1. One page component per spec page, routed by its "route". Reuse the visual structure, headings and real copy of the matching source screen; replace placeholder rows with data fetched from the API.
-2. Tailwind utility classes only, responsive down to 390px, no horizontal overflow, visible hover/focus states, accessible labels and semantic landmarks.
-3. Handle the four states on every data view: loading skeleton, empty state, error with retry, success.
-4. Auth: login/register/logout flows wired to the API, session checked on boot, protected routes redirect to login.
-5. Centralize fetches in src/lib/api.ts with typed helpers; no scattered fetch calls, no mock data, no local JSON fixtures.
-6. Do not invent endpoints outside the spec. No console.log in production paths.
+1. One page/view per spec page, routed cleanly using the chosen frontend framework (React Router, Next.js App Router, Vue Router, Laravel Blade, CI3/CI4 Views, HTML+Tailwind). Reuse the visual structure, headings and real copy of the matching source screen; wire data directly to the backend API or controllers.
+2. Responsive down to 390px, no horizontal overflow, visible hover/focus states, accessible labels and semantic landmarks.
+3. Handle loading, empty, error (with retry), and success states cleanly.
+4. Auth: login/register/logout flows wired to the backend auth strategy, protected routes guard unauthorized access.
+5. Centralize API calls/clients cleanly; no hardcoded mock arrays or fake fixtures.
+6. Do not invent endpoints outside the spec.
 
-Return STRICT JSON only: {"files":[{"path":"src/main.tsx","content":"..."}]}`;
+Return STRICT JSON only: {"files":[{"path":"relative/path","content":"..."}]}`;
 }
 
 export function APP_INFRA_PROMPT(params: {
   presetId: string;
   presetBlock: string;
   ownership: string;
+  infraTips?: string;
   spec: string;
   fileList: string;
   projectName: string;
 }): string {
-  return `Generate the INFRASTRUCTURE + manifests for a ${params.presetId} application.
+  return `Generate the INFRASTRUCTURE + manifests for a ${params.presetId} / custom-stack application.
 
-PRESET: ${params.presetBlock}
+STACK CONFIGURATION:
+${params.presetBlock}
 APP SPEC SUMMARY:
 ${params.spec}
 
-FILES ALREADY GENERATED BY OTHER AGENTS (import from these, do not rewrite them):
+FILES ALREADY GENERATED BY OTHER AGENTS (reference these exact paths/commands, do not rewrite them):
 ${params.fileList}
 
 YOUR FILES (only these paths): ${params.ownership}
-Required: package.json, README.md, .env.example, Dockerfile, compose.yaml, .gitignore${params.presetId === 'html-supabase' ? ', supabase/config snippet if needed' : ''}.
+${params.infraTips || 'Required: package.json, README.md, .env.example, Dockerfile, compose.yaml, .gitignore.'}
 
 Rules:
-1. package.json: exact "dependencies"/"devDependencies" needed by the generated code only; scripts for dev, build, start, db:migrate, db:seed. Node 22 engines. No lockfile content.
-2. Dockerfile: multi-stage, non-root user, production build, CMD starts the server (or static serve for html-supabase).
-3. compose.yaml: app service + database service with healthcheck and named volume; env_file .env; no secrets inline.
-4. .env.example: every variable the code reads (DATABASE_URL, SESSION_SECRET, PORT, APP_ORIGIN, plus stack specifics), with safe placeholder values.
-5. README.md: prerequisites, env setup, migrate + seed + dev + build + docker compose commands, default admin credentials note, and the API base URL. Same language as the project description.
-6. Production deploy guidance: reverse proxy/TLS note, backup command, health endpoint path (/api/health).
+1. Dependency manifests MUST match the chosen stack accurately (e.g., package.json for Node/JS/TS, composer.json for PHP Laravel/CI, go.mod for Go, Cargo.toml for Rust, requirements.txt for Python; if decoupled frontend + backend, put manifests in their respective folders or root as structured above). No lockfiles.
+2. Dockerfile(s): multi-stage / slim runtime tailored to the chosen runtime (PHP 8.3 FPM/Apache, Go static binary, Rust release binary, Python 3.12, or Node 22), non-root user where practical, clear CMD.
+3. compose.yaml: app service(s) + chosen database service (PostgreSQL / MySQL / MariaDB / MongoDB / Redis / or volume for SQLite) with healthcheck and named volume; env_file .env; no secrets inline.
+4. .env.example: every environment variable read by the generated backend & frontend with safe placeholder values.
+5. README.md: prerequisites, env setup, migrate + seed + dev + build + docker compose commands specific to the chosen stack, default admin credentials note, and API base URL. Same language as the project description.
+6. Production deploy guidance: reverse proxy/TLS note, database backup command, health endpoint path (/api/health).
 
-Return STRICT JSON only: {"files":[{"path":"package.json","content":"..."}]}`;
+Return STRICT JSON only: {"files":[{"path":"relative/path","content":"..."}]}`;
 }

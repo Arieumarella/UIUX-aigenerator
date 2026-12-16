@@ -112,7 +112,68 @@ const FAST_MODE_SKILL_IDS = new Set([
   '07-framework-compiler',
   '11-antislop-negative-filter',
   '17-anthropic-aesthetic-direction',
+  '34-universal-owasp-security',
+  '37-universal-error-resilience',
+  '61-design-taste-frontend',
 ]);
+
+export function detectProjectStackTags(project: {
+  targetStack?: string;
+  appStackPreset?: string;
+  appConfigJson?: string;
+}): Set<string> {
+  const tags = new Set<string>();
+  let cfg: { frontend?: string; backend?: string; database?: string; orm?: string } = {};
+  if (project.appConfigJson) {
+    try {
+      cfg = JSON.parse(project.appConfigJson) as typeof cfg;
+    } catch {
+      cfg = {};
+    }
+  }
+
+  const fe = `${cfg.frontend || ''} ${project.targetStack || ''}`.toLowerCase();
+  const be = `${cfg.backend || ''} ${project.appStackPreset || ''}`.toLowerCase();
+  const dbText = `${cfg.database || ''} ${project.appStackPreset || ''}`.toLowerCase();
+  const orm = `${cfg.orm || ''}`.toLowerCase();
+  const all = `${fe} ${be} ${dbText} ${orm}`;
+
+  if (!fe || fe.includes('tailwind') || ['html', 'react', 'vue', 'svelte'].includes(project.targetStack || '')) {
+    tags.add('stack:tailwind');
+  }
+  if (/\bbootstrap\b/.test(fe)) tags.add('stack:bootstrap');
+  if (project.targetStack === 'react' || /\b(react|next\.js|remix)\b/.test(fe)) tags.add('stack:react');
+  if (/\bnext\.js\b/.test(fe) || /\bnext\.js\b/.test(be)) tags.add('stack:nextjs');
+  if (project.targetStack === 'vue' || /\b(vue|nuxt)\b/.test(fe)) tags.add('stack:vue');
+  if (project.targetStack === 'svelte' || /\bsvelte\b/.test(fe)) tags.add('stack:svelte');
+  if (/\bangular\b/.test(fe)) tags.add('stack:angular');
+  if (/\bastro\b/.test(fe)) tags.add('stack:astro');
+  if (/\bsolid\b|\bsolidstart\b/.test(fe)) tags.add('stack:solid');
+  if (/\b(htmx|alpine|hotwire|templ)\b/.test(fe)) tags.add('stack:htmx');
+  if (/\blivewire\b/.test(fe)) tags.add('stack:livewire');
+  if (/\binertia\b/.test(fe)) tags.add('stack:inertia');
+
+  if (/\blaravel\b|\beloquent\b/.test(all)) tags.add('stack:laravel');
+  if (/codeigniter\s*4|\bci4\b/.test(all)) tags.add('stack:ci4');
+  if (/codeigniter\s*3|\bci3\b/.test(all)) tags.add('stack:ci3');
+  if (/\b(golang|gin|fiber|echo|chi|gorm|sqlc|templ)\b|\bgo\s*\(/.test(all) || /\bgo\b/.test(be)) tags.add('stack:go');
+  if (/\b(rust|axum|actix|rocket|sqlx|seaorm|diesel)\b/.test(all)) tags.add('stack:rust');
+  if (/\b(python|fastapi|django|flask|sqlalchemy|beanie)\b/.test(all)) tags.add('stack:python');
+  if (/\b(node\.js|hono|express|fastify|nestjs|adonis|elysia|drizzle|prisma)\b/.test(be + ' ' + orm)) {
+    tags.add('stack:node');
+  }
+  if (/\b(spring\s*boot|java|kotlin|\.net|asp\.net|entity\s*framework)\b/.test(all)) tags.add('stack:jvm-dotnet');
+  if (/\b(rails|ruby|elixir|phoenix|activerecord|ecto)\b/.test(all)) tags.add('stack:ruby-elixir');
+  if (/\bsupabase\b/.test(all)) tags.add('stack:supabase');
+
+  if (/\b(postgres|postgresql|cockroach|supabase)\b/.test(dbText)) tags.add('stack:postgres');
+  if (/\b(mysql|mariadb)\b/.test(dbText)) tags.add('stack:mysql');
+  if (/\b(sqlite|libsql|turso|pocketbase)\b/.test(all)) tags.add('stack:sqlite');
+  if (/\b(mongo|mongodb|mongoose|beanie|firestore)\b/.test(all)) tags.add('stack:mongodb');
+  if (/\bredis\b/.test(dbText)) tags.add('stack:redis');
+
+  return tags;
+}
 
 // App-builder scopes must survive fast mode: a trimmed design prompt must not lose backend rules.
 const FAST_MODE_EXEMPT_SCOPES = new Set(['spec', 'db', 'api', 'client', 'infra']);
@@ -181,10 +242,12 @@ export function composeSystemPrompt(
     }
   }
 
+  let stackTags = new Set<string>();
   if (projectId) {
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
     if (project) {
       hint.platform = hint.platform || project.platform;
+      stackTags = detectProjectStackTags(project);
       if (project.projectDnaHtml) {
         const hasGroupLayout = Boolean(extra?.layoutOverride?.trim() || extra?.groupShellHtml?.trim());
         const rawDna = hasGroupLayout
@@ -218,6 +281,7 @@ export function composeSystemPrompt(
   }
 
   const activeContexts = detectScreenContexts(hint);
+  for (const st of stackTags) activeContexts.add(st);
   const enabled = pickActiveSkills(scopes, disabled, activeContexts, extra?.fastMode);
   if (enabled.length) {
     parts.push(`## Active Design Skills (MUST follow)\n${enabled.map((s) => s.content).join('\n\n')}`);

@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import { parse, type HTMLElement } from 'node-html-parser';
 
+export function safeRepoPath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!cleaned || cleaned.length > 220) return null;
+  if (cleaned.includes('..') || cleaned.includes('\0')) return null;
+  if (!/^[a-zA-Z0-9._@/-]+$/.test(cleaned)) return null;
+  return cleaned;
+}
+
 function findByUid(root: HTMLElement, uid: string): HTMLElement | undefined {
   return root.querySelectorAll('[data-uid]').find((el) => el.getAttribute('data-uid') === uid);
 }

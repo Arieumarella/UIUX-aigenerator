@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db, nowMs } from '../db/index.js';
 import { aiJobs, projects } from '../db/schema.js';
-import type { AppPresetId, AppSpec, CompiledFile, JobType } from '../../shared/types.js';
-import { getAppPreset, isAppPresetId } from '../../shared/appPresets.js';
+import type { AppPresetId, AppSpec, CompiledFile, FullstackStackConfig, JobType } from '../../shared/types.js';
+import { getAppPreset, isAppPresetId, resolveStackProfile, type StackProfile } from '../../shared/appPresets.js';
 import { getRouterConfig } from './settingsService.js';
 import { composeSystemPrompt, pickModelForJob } from './skillEngine.js';
 import { runChatWithContinue } from './jobRunner.js';
+import { safeRepoPath } from './htmlDom.js';
 import {
   APP_API_PROMPT,
   APP_CLIENT_PROMPT,
@@ -16,8 +17,10 @@ import {
 } from './aiPrompts.js';
 import { buildSpecContext, readProjectSpec, screensDigestForSpec, specDigest } from './appSpec.js';
 
-const STEPS = ['db', 'api', 'client', 'infra'] as const;
-type StepKey = (typeof STEPS)[number];
+export const APP_BUILD_STEPS = ['db', 'api', 'client', 'infra'] as const;
+const STEPS = APP_BUILD_STEPS;
+export type AppStepKey = (typeof STEPS)[number];
+type StepKey = AppStepKey;
 
 const STEP_TITLE: Record<StepKey, string> = {
   db: 'Skema database',
@@ -61,13 +64,98 @@ export interface AppBuildState {
 interface BuildRuntime {
   state: AppBuildState;
   files: Map<string, string>;
+  owners: Map<string, StepKey>;
 }
 
 const builds = new Map<string, BuildRuntime>();
 const controllers = new Map<string, AbortController>();
 
 export function getAppBuild(projectId: string): AppBuildState | null {
-  return builds.get(projectId)?.state || null;
+  const live = builds.get(projectId)?.state;
+  if (live) return live;
+
+  // Restore last completed build from DB after server restart so ZIP download remains available
+  const row = db
+    .select()
+    .from(aiJobs)
+    .where(and(eq(aiJobs.projectId, projectId), eq(aiJobs.jobType, 'build_app'), eq(aiJobs.status, 'completed')))
+    .orderBy(desc(aiJobs.updatedAt))
+    .get();
+  if (!row?.resultJson) return null;
+
+  try {
+    const parsed = JSON.parse(row.resultJson) as {
+      preset?: AppPresetId;
+      fileCount?: number;
+      files?: unknown[];
+      conflicts?: string[];
+      warnings?: string[];
+      steps?: AppBuildStep[];
+    };
+    const fileCount = typeof parsed.fileCount === 'number' ? parsed.fileCount : parsed.files?.length || 0;
+    const presetId: AppPresetId = isAppPresetId(parsed.preset) ? parsed.preset : 'react-hono-pg';
+    const steps: AppBuildStep[] =
+      Array.isArray(parsed.steps) && parsed.steps.length === STEPS.length
+        ? parsed.steps
+        : STEPS.map((key) => ({ key, title: STEP_TITLE[key], status: 'done', fileCount: 0 }));
+    return {
+      projectId,
+      presetId,
+      status: 'completed',
+      currentStep: `Selesai — ${fileCount} file`,
+      steps,
+      fileCount,
+      conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts : [],
+      warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+      jobId: row.id,
+      updatedAt: row.updatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getAppBuildFiles(projectId: string): {
+  jobId?: string;
+  preset: AppPresetId;
+  files: CompiledFile[];
+  conflicts: string[];
+  warnings: string[];
+} | null {
+  const live = builds.get(projectId);
+  if (live && live.state.status === 'completed') {
+    return {
+      jobId: live.state.jobId,
+      preset: live.state.presetId,
+      files: [...live.files.entries()].map(([filePath, content]) => ({ path: filePath, content })),
+      conflicts: [...new Set(live.state.conflicts)],
+      warnings: [...new Set(live.state.warnings)],
+    };
+  }
+  const row = db
+    .select()
+    .from(aiJobs)
+    .where(and(eq(aiJobs.projectId, projectId), eq(aiJobs.jobType, 'build_app'), eq(aiJobs.status, 'completed')))
+    .orderBy(desc(aiJobs.updatedAt))
+    .get();
+  if (!row?.resultJson) return null;
+  try {
+    const parsed = JSON.parse(row.resultJson) as {
+      preset?: AppPresetId;
+      files?: CompiledFile[];
+      conflicts?: string[];
+      warnings?: string[];
+    };
+    return {
+      jobId: row.id,
+      preset: isAppPresetId(parsed.preset) ? parsed.preset : 'react-hono-pg',
+      files: Array.isArray(parsed.files) ? parsed.files : [],
+      conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts : [],
+      warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function cancelAppBuild(projectId: string): boolean {
@@ -109,7 +197,7 @@ export function startAppBuild(projectId: string, presetId?: string): AppBuildSta
     warnings: [],
     updatedAt: nowMs(),
   };
-  const runtime: BuildRuntime = { state, files: new Map() };
+  const runtime: BuildRuntime = { state, files: new Map(), owners: new Map() };
   builds.set(projectId, runtime);
 
   const ctrl = new AbortController();
@@ -119,17 +207,148 @@ export function startAppBuild(projectId: string, presetId?: string): AppBuildSta
     .where(eq(projects.id, projectId))
     .run();
 
-  queueMicrotask(() => runAppBuild(runtime, preset, ctrl.signal));
+  queueMicrotask(() => runAppBuild(runtime, preset, [ ...STEPS ], ctrl.signal));
   return state;
 }
 
-function safePath(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-  if (!cleaned || cleaned.length > 220) return null;
-  if (cleaned.includes('..') || cleaned.includes('\0')) return null;
-  if (!/^[a-zA-Z0-9._@/-]+$/.test(cleaned)) return null;
-  return cleaned;
+export function startAppStepRebuild(projectId: string, stepKey: AppStepKey): AppBuildState {
+  const existing = builds.get(projectId);
+  if (existing?.state.status === 'running') return existing.state;
+
+  const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+  if (!project) throw new Error('Project tidak ditemukan');
+
+  const prev = getAppBuildFiles(projectId);
+  const prevState = getAppBuild(projectId);
+  if (!prev || !prev.files.length) {
+    throw new Error('Belum ada hasil build sebelumnya untuk dibangun ulang per tahap.');
+  }
+
+  const preset = prev.preset;
+  let customCfg: Partial<FullstackStackConfig> = {};
+  if (project.appConfigJson) {
+    try {
+      customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
+    } catch {
+      customCfg = {};
+    }
+  }
+  const profile = resolveStackProfile(customCfg, preset);
+  const targetPrefixes = profile.ownership[stepKey];
+
+  const files = new Map<string, string>();
+  const owners = new Map<string, StepKey>();
+  for (const f of prev.files) {
+    // Drop old files belonging exclusively to the rebuilt step so stale removed files don't linger
+    if (isOwnedBy(f.path, targetPrefixes)) continue;
+    files.set(f.path, f.content);
+    for (const k of STEPS) {
+      if (isOwnedBy(f.path, profile.ownership[k])) {
+        owners.set(f.path, k);
+        break;
+      }
+    }
+  }
+
+  const steps: AppBuildStep[] = STEPS.map((key) => {
+    const prevStep = prevState?.steps.find((s) => s.key === key);
+    if (key === stepKey) return { key, title: STEP_TITLE[key], status: 'pending', fileCount: 0 };
+    return prevStep ? { ...prevStep, status: 'done' } : { key, title: STEP_TITLE[key], status: 'done', fileCount: 0 };
+  });
+
+  const state: AppBuildState = {
+    projectId,
+    presetId: preset,
+    status: 'running',
+    currentStep: `Membangun ulang ${STEP_TITLE[stepKey]}…`,
+    steps,
+    fileCount: files.size,
+    conflicts: [],
+    warnings: [],
+    updatedAt: nowMs(),
+  };
+  const runtime: BuildRuntime = { state, files, owners };
+  builds.set(projectId, runtime);
+
+  const ctrl = new AbortController();
+  controllers.set(projectId, ctrl);
+  queueMicrotask(() => runAppBuild(runtime, preset, [stepKey], ctrl.signal));
+  return state;
+}
+
+export function updateAppBuildFile(
+  projectId: string,
+  rawPath: string,
+  content: string,
+): { ok: true; path: string; fileCount: number; warnings: string[] } {
+  const filePath = safeRepoPath(rawPath);
+  if (!filePath) throw new Error('Path file tidak valid');
+  if (!content.trim()) throw new Error('Isi file tidak boleh kosong');
+
+  const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+  if (!project) throw new Error('Project tidak ditemukan');
+  const spec = readProjectSpec(projectId);
+  const prev = getAppBuildFiles(projectId);
+  if (!prev) throw new Error('Belum ada hasil build untuk diedit');
+
+  const fileMap = new Map<string, string>(prev.files.map((f) => [f.path, f.content]));
+  fileMap.set(filePath, content);
+
+  let customCfg: Partial<FullstackStackConfig> = {};
+  if (project.appConfigJson) {
+    try {
+      customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
+    } catch {
+      customCfg = {};
+    }
+  }
+  const profile = resolveStackProfile(customCfg, prev.preset);
+  const prevState = getAppBuild(projectId);
+
+  const tempRuntime: BuildRuntime = {
+    state: {
+      projectId,
+      presetId: prev.preset,
+      status: 'completed',
+      currentStep: `Selesai — ${fileMap.size} file`,
+      steps: prevState?.steps || STEPS.map((key) => ({ key, title: STEP_TITLE[key], status: 'done', fileCount: 0 })),
+      fileCount: fileMap.size,
+      conflicts: prev.conflicts,
+      warnings: [],
+      jobId: prev.jobId,
+      updatedAt: nowMs(),
+    },
+    files: fileMap,
+    owners: new Map(),
+  };
+  if (spec) validateFiles(tempRuntime, profile, spec);
+
+  const compiled: CompiledFile[] = [...fileMap.entries()].map(([p, c]) => ({ path: p, content: c }));
+  const payload = {
+    preset: prev.preset,
+    spec,
+    steps: tempRuntime.state.steps,
+    files: compiled,
+    conflicts: [...new Set(prev.conflicts)],
+    warnings: [...new Set(tempRuntime.state.warnings)],
+    fileCount: compiled.length,
+  };
+
+  if (prev.jobId) {
+    db.update(aiJobs)
+      .set({ resultJson: JSON.stringify(payload), updatedAt: nowMs() })
+      .where(eq(aiJobs.id, prev.jobId))
+      .run();
+  }
+  const live = builds.get(projectId);
+  if (live) {
+    live.files = fileMap;
+    live.state.fileCount = compiled.length;
+    live.state.warnings = payload.warnings;
+    live.state.updatedAt = nowMs();
+  }
+
+  return { ok: true, path: filePath, fileCount: compiled.length, warnings: payload.warnings };
 }
 
 function parseFiles(raw: unknown): { files: CompiledFile[]; dropped: number } {
@@ -142,7 +361,7 @@ function parseFiles(raw: unknown): { files: CompiledFile[]; dropped: number } {
       continue;
     }
     const entry = item as Record<string, unknown>;
-    const filePath = safePath(entry.path ?? entry.file ?? entry.name);
+    const filePath = safeRepoPath(entry.path ?? entry.file ?? entry.name);
     const content = typeof entry.content === 'string' ? entry.content : '';
     if (!filePath || !content.trim()) {
       dropped++;
@@ -153,17 +372,50 @@ function parseFiles(raw: unknown): { files: CompiledFile[]; dropped: number } {
   return { files, dropped };
 }
 
-function mergeFiles(runtime: BuildRuntime, files: CompiledFile[]): void {
+function isOwnedBy(filePath: string, prefixes: string[]): boolean {
+  return prefixes.some((p) => (p.endsWith('/') ? filePath.startsWith(p) : filePath === p));
+}
+
+function mergeFiles(runtime: BuildRuntime, stepKey: StepKey, ownedPrefixes: string[], files: CompiledFile[]): void {
   for (const file of files) {
     if (runtime.files.size >= MAX_FILES) {
       runtime.state.warnings.push(`Batas ${MAX_FILES} file tercapai, sisanya dilewati`);
       break;
     }
+    const inOwnScope = isOwnedBy(file.path, ownedPrefixes);
+    if (!inOwnScope && runtime.state.warnings.length < 60) {
+      runtime.state.warnings.push(`File di luar kepemilikan tahap ${STEP_TITLE[stepKey]}: ${file.path}`);
+    }
     if (runtime.files.has(file.path)) {
       runtime.state.conflicts.push(file.path);
+      const prevOwner = runtime.owners.get(file.path);
+      // Do not let a non-owner stage overwrite a file already written by its rightful owner
+      if (prevOwner && !inOwnScope) {
+        continue;
+      }
     }
     runtime.files.set(file.path, file.content);
+    if (inOwnScope) runtime.owners.set(file.path, stepKey);
   }
+}
+
+function summarizeFilesForPrompt(files: Map<string, string>, prefixes: string[], budget = 6000): string {
+  const matched = [...files.entries()].filter(([p]) => isOwnedBy(p, prefixes));
+  if (!matched.length) return '(none)';
+  const chunks: string[] = [];
+  let used = 0;
+  for (const [filePath, content] of matched) {
+    if (used >= budget) {
+      chunks.push(`// ... ${filePath} (dipotong karena batas konteks)`);
+      continue;
+    }
+    const remain = budget - used;
+    const body = content.length > remain ? `${content.slice(0, remain)}\n// ...(truncated)` : content;
+    const block = `// FILE: ${filePath}\n${body}`;
+    chunks.push(block);
+    used += block.length;
+  }
+  return chunks.join('\n\n');
 }
 
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'Cargo.lock'];
@@ -171,15 +423,26 @@ const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock
 function envVarsUsed(files: Iterable<[string, string]>): Set<string> {
   const used = new Set<string>();
   for (const [filePath, content] of files) {
-    if (!/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(filePath)) continue;
-    for (const m of content.matchAll(/process\.env\.([A-Z][A-Z0-9_]+)/g)) used.add(m[1]);
+    if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(filePath)) {
+      for (const m of content.matchAll(/process\.env\.([A-Z][A-Z0-9_]+)/g)) used.add(m[1]);
+    } else if (/\.php$/.test(filePath)) {
+      for (const m of content.matchAll(/(?:getenv|env)\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\)/g)) used.add(m[1]);
+      for (const m of content.matchAll(/\$_ENV\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g)) used.add(m[1]);
+    } else if (/\.go$/.test(filePath)) {
+      for (const m of content.matchAll(/os\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g)) used.add(m[1]);
+    } else if (/\.rs$/.test(filePath)) {
+      for (const m of content.matchAll(/(?:std::env|env)::(?:var|var_os)\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g)) used.add(m[1]);
+    } else if (/\.py$/.test(filePath)) {
+      for (const m of content.matchAll(/os\.(?:getenv|environ\.get)\(\s*['"]([A-Z][A-Z0-9_]+)['"]/g)) used.add(m[1]);
+      for (const m of content.matchAll(/os\.environ\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g)) used.add(m[1]);
+    }
   }
   return used;
 }
 
-function endpointCoverage(files: Map<string, string>, endpoints: AppSpec['endpoints']): string[] {
+function endpointCoverage(files: Map<string, string>, endpoints: AppSpec['endpoints'], apiPrefixes: string[]): string[] {
   const corpus = [...files.entries()]
-    .filter(([p]) => /^(server|api|app\/api|supabase\/functions)\//.test(p))
+    .filter(([p]) => isOwnedBy(p, apiPrefixes) || /^(server|api|app\/api|routes|backend|cmd|internal|supabase\/functions)\//.test(p))
     .map(([, c]) => c)
     .join('\n');
   if (!corpus) return [];
@@ -192,8 +455,7 @@ function endpointCoverage(files: Map<string, string>, endpoints: AppSpec['endpoi
   return missing;
 }
 
-function validateFiles(runtime: BuildRuntime, presetId: AppPresetId, spec: AppSpec): void {
-  const preset = getAppPreset(presetId);
+function validateFiles(runtime: BuildRuntime, profile: StackProfile, spec: AppSpec): void {
   const paths = new Set(runtime.files.keys());
   const bodies = [...runtime.files.entries()];
   const warn = (msg: string) => {
@@ -204,22 +466,26 @@ function validateFiles(runtime: BuildRuntime, presetId: AppPresetId, spec: AppSp
   if (totalChars > MAX_TOTAL_CHARS) {
     warn(`Ukuran total ${totalChars} karakter melebihi batas aman ZIP`);
   }
-  for (const required of preset.requiredFiles) {
+  for (const required of profile.requiredFiles) {
     if (!paths.has(required)) warn(`File wajib belum ada: ${required}`);
   }
-  const pkg = runtime.files.get('package.json');
-  if (pkg) {
+  for (const manifestName of ['package.json', 'frontend/package.json', 'backend/package.json', 'composer.json']) {
+    const raw = runtime.files.get(manifestName);
+    if (!raw) continue;
     try {
-      const parsed = JSON.parse(pkg) as Record<string, unknown>;
-      if (!parsed.dependencies && !parsed.devDependencies) {
-        warn('package.json tanpa dependencies');
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (manifestName.endsWith('package.json') && !parsed.dependencies && !parsed.devDependencies) {
+        warn(`${manifestName} tanpa dependencies`);
+      }
+      if (manifestName === 'composer.json' && !parsed.require) {
+        warn('composer.json tanpa bagian require');
       }
     } catch {
-      warn('package.json bukan JSON valid');
+      warn(`${manifestName} bukan JSON valid`);
     }
   }
 
-  // Env parity: every process.env.X read must be documented in .env.example.
+  // Env parity: every env variable read in backend/frontend code must be documented in .env.example.
   const envExample = runtime.files.get('.env.example');
   if (!envExample) {
     warn('.env.example belum ada');
@@ -234,7 +500,7 @@ function validateFiles(runtime: BuildRuntime, presetId: AppPresetId, spec: AppSp
   }
 
   // Endpoint coverage: spec endpoints must appear in the API layer.
-  const missingEndpoints = endpointCoverage(runtime.files, spec.endpoints);
+  const missingEndpoints = endpointCoverage(runtime.files, spec.endpoints, profile.ownership.api);
   if (missingEndpoints.length) {
     warn(
       `${missingEndpoints.length} endpoint spec tidak ditemukan di kode API: ${missingEndpoints.slice(0, 5).join(', ')}`,
@@ -245,7 +511,7 @@ function validateFiles(runtime: BuildRuntime, presetId: AppPresetId, spec: AppSp
   for (const lock of LOCKFILES) {
     if (paths.has(lock)) warn(`Lockfile tidak boleh ikut di ZIP: ${lock}`);
   }
-  const placeholders = bodies.filter(([p, c]) => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(p) && /\b(TODO|FIXME)\b/.test(c)).map(([p]) => p);
+  const placeholders = bodies.filter(([p, c]) => /\.(ts|tsx|js|jsx|mjs|cjs|php|go|rs|py)$/.test(p) && /\b(TODO|FIXME)\b/.test(c)).map(([p]) => p);
   if (placeholders.length) {
     warn(`File mengandung TODO/FIXME: ${placeholders.slice(0, 5).join(', ')}`);
   }
@@ -258,7 +524,12 @@ function validateFiles(runtime: BuildRuntime, presetId: AppPresetId, spec: AppSp
   if (secrets) warn(`Kemungkinan kredensial ter-hardcode di ${secrets[0]}`);
 }
 
-async function runAppBuild(runtime: BuildRuntime, presetId: AppPresetId, signal: AbortSignal): Promise<void> {
+async function runAppBuild(
+  runtime: BuildRuntime,
+  presetId: AppPresetId,
+  targetSteps: StepKey[],
+  signal: AbortSignal,
+): Promise<void> {
   const { state } = runtime;
   const projectId = state.projectId;
   const preset = getAppPreset(presetId);
@@ -270,26 +541,45 @@ async function runAppBuild(runtime: BuildRuntime, presetId: AppPresetId, signal:
   try {
     const spec = readProjectSpec(projectId);
     if (!spec) throw new Error('Spec aplikasi belum ada. Jalankan analisis aplikasi (extract_app_spec) dulu.');
+    if (!cfg.baseUrl?.trim() || (!cfg.compilerModel?.trim() && !cfg.designerModel?.trim() && !cfg.fallbackModel?.trim())) {
+      throw new Error('Konfigurasi AI Router belum lengkap (atur Base URL & model di Pengaturan).');
+    }
 
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
     const ctx = buildSpecContext(projectId);
+    let customCfg: Partial<FullstackStackConfig> = {};
+    if (project?.appConfigJson) {
+      try {
+        customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
+      } catch {
+        customCfg = {};
+      }
+    }
+    const profile = resolveStackProfile(customCfg, presetId);
     const presetBlock = [
-      `frontend: ${preset.frontend}`,
-      `backend: ${preset.backend}`,
-      `database: ${preset.database}`,
-      `orm: ${preset.orm}`,
-      `auth: ${preset.auth}`,
-      `structure: ${preset.conventions}`,
+      `architecture: ${profile.architecture}`,
+      `frontend: ${customCfg.frontend || preset.frontend}`,
+      `backend: ${customCfg.backend || preset.backend}`,
+      `database: ${customCfg.database || preset.database}`,
+      `orm: ${customCfg.orm || preset.orm}`,
+      `auth: ${customCfg.authLabel || preset.auth}`,
+      ...(Array.isArray(customCfg.features) && customCfg.features.length
+        ? [`required_features: ${customCfg.features.join(', ')}`]
+        : []),
+      `structure: ${profile.conventions}`,
     ].join('\n');
 
+    const stepSet = new Set(targetSteps);
     for (const step of state.steps) {
+      if (!stepSet.has(step.key)) continue;
       if (signal.aborted) break;
       step.status = 'running';
       state.currentStep = STEP_TITLE[step.key];
       state.updatedAt = nowMs();
 
       const jobType = JOB_FOR_STEP[step.key];
-      const ownership = preset.ownership[step.key].join(', ');
+      const stepPrefixes = profile.ownership[step.key];
+      const ownership = stepPrefixes.join(', ');
       const existingPaths = [...runtime.files.keys()].sort().join('\n') || '(none yet)';
 
       let userPrompt = '';
@@ -298,25 +588,31 @@ async function runAppBuild(runtime: BuildRuntime, presetId: AppPresetId, signal:
           presetId,
           presetBlock,
           ownership,
+          dbTips: profile.dbTips,
+          isMongo: profile.isMongo,
           spec: specDigest(spec, 6000),
           projectName: project?.name || spec.appName,
         });
       } else if (step.key === 'api') {
-        const dbFiles = [...runtime.files.keys()].filter((p) => p.startsWith('db/')).join('\n') || '(none)';
+        const dbFiles = summarizeFilesForPrompt(runtime.files, profile.ownership.db, 6000);
         userPrompt = APP_API_PROMPT({
           presetId,
           presetBlock,
           ownership,
+          apiTips: profile.apiTips,
           spec: specDigest(spec, 6000),
           dbFiles,
           projectName: project?.name || spec.appName,
         });
       } else if (step.key === 'client') {
+        const apiFiles = summarizeFilesForPrompt(runtime.files, profile.ownership.api, 5000);
         userPrompt = APP_CLIENT_PROMPT({
           presetId,
           presetBlock,
           ownership,
+          clientTips: profile.clientTips,
           spec: specDigest(spec, 6000),
+          apiFiles: apiFiles === '(none)' ? undefined : apiFiles,
           screens: ctx ? screensDigestForSpec(ctx) : '(no screens)',
           tokensJson: project?.designTokensJson || '{}',
           projectName: project?.name || spec.appName,
@@ -326,6 +622,7 @@ async function runAppBuild(runtime: BuildRuntime, presetId: AppPresetId, signal:
           presetId,
           presetBlock,
           ownership,
+          infraTips: profile.infraTips,
           spec: specDigest(spec, 2600),
           fileList: existingPaths.slice(0, 5000),
           projectName: project?.name || spec.appName,
@@ -356,7 +653,7 @@ async function runAppBuild(runtime: BuildRuntime, presetId: AppPresetId, signal:
       if (dropped > 0) state.warnings.push(`${STEP_TITLE[step.key]}: ${dropped} file tidak valid dilewati`);
       if (!files.length) throw new Error(`Tidak ada file yang dihasilkan untuk ${STEP_TITLE[step.key]}`);
 
-      mergeFiles(runtime, files);
+      mergeFiles(runtime, step.key, stepPrefixes, files);
       step.fileCount = files.length;
       step.status = 'done';
       state.fileCount = runtime.files.size;
@@ -370,7 +667,7 @@ async function runAppBuild(runtime: BuildRuntime, presetId: AppPresetId, signal:
       return;
     }
 
-    validateFiles(runtime, presetId, spec);
+    validateFiles(runtime, profile, spec);
     const compiled: CompiledFile[] = [...runtime.files.entries()].map(([filePath, content]) => ({
       path: filePath,
       content,
@@ -380,6 +677,7 @@ async function runAppBuild(runtime: BuildRuntime, presetId: AppPresetId, signal:
     const payload = {
       preset: presetId,
       spec,
+      steps: state.steps,
       files: compiled,
       conflicts: [...new Set(state.conflicts)],
       warnings: [...new Set(state.warnings)],

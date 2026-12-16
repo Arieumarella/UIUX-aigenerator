@@ -1,0 +1,229 @@
+// Core unit/regression checks: DOM sanitizer/patcher, safeRepoPath, auth sessions, snapshot numbering, AppBuild DB restore.
+// Run: npm run check:core
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kf-core-'));
+process.env.KF_DATA_DIR = DATA_DIR;
+
+const { db, nextSnapshotVersion, nowMs } = await import('../server/db/index.js');
+const { aiJobs, projects, screens, screenSnapshots, users } = await import('../server/db/schema.js');
+const {
+  insertComponentHtml,
+  replaceElementByUid,
+  replaceSharedPart,
+  safeRepoPath,
+  sanitizeAiHtml,
+} = await import('../server/services/htmlDom.js');
+const {
+  createSession,
+  getSessionUser,
+  hashPassword,
+  invalidateUserSessions,
+  verifyPassword,
+} = await import('../server/services/authService.js');
+const { getAppBuild, updateAppBuildFile } = await import('../server/services/appBuilder.js');
+const { getDbMaintenanceStats, pruneOldJobs } = await import('../server/services/bootstrap.js');
+const { mapFrontendToTargetStack, presetToFullstackConfig, resolveBestPresetId, resolveStackProfile } = await import('../shared/appPresets.js');
+const { renderGeneratedFileToPreviewHtml } = await import('../client/src/lib/appPreview.js');
+
+// 1. safeRepoPath blocks traversal & invalid chars
+assert.equal(safeRepoPath('src/App.tsx'), 'src/App.tsx');
+assert.equal(safeRepoPath('./db/schema.ts'), 'db/schema.ts');
+assert.equal(safeRepoPath('../etc/passwd'), null);
+assert.equal(safeRepoPath('src/../../secret'), null);
+assert.equal(safeRepoPath('bad\0path.ts'), null);
+assert.equal(safeRepoPath(''), null);
+
+// 2. HTML sanitizer & DOM patcher
+const dirty = '<div data-uid="hero" onclick="alert(1)"><script>evil()</script><a href="javascript:alert(2)">Go</a><p>Safe</p></div>';
+const clean = sanitizeAiHtml(dirty);
+assert.ok(!clean.includes('<script'), 'script stripped');
+assert.ok(!clean.includes('onclick'), 'inline handler stripped');
+assert.ok(!clean.includes('javascript:'), 'javascript: URI stripped');
+
+const patched = replaceElementByUid('<main><div data-uid="a"><div>nested</div></div><div data-uid="b">B</div></main>', 'a', '<div data-uid="a" data-shared-part="nav">NewA</div>');
+assert.equal(patched.found, true);
+assert.ok(patched.html.includes('NewA') && patched.html.includes('>B<'), 'nested element replaced cleanly');
+
+const sharedRes = replaceSharedPart(patched.html, 'nav', '<div data-uid="a" data-shared-part="nav">Nav2</div>');
+assert.equal(sharedRes.replaced, true);
+assert.ok(sharedRes.html.includes('Nav2'));
+
+const inserted = insertComponentHtml('<main><section data-uid="s1">One</section></main>', '<section data-uid="s1">Two</section>', 'append');
+assert.ok(inserted.includes('One') && inserted.includes('Two'));
+assert.notEqual(inserted.match(/data-uid="s1-[0-9a-f]+"/), null, 'component uid suffixed to prevent collision');
+
+// 3. Password hashing + session invalidation
+const hash = hashPassword('supersecret123');
+assert.equal(verifyPassword('supersecret123', hash), true);
+assert.equal(verifyPassword('wrongpassword', hash), false);
+
+const uid = crypto.randomUUID();
+db.insert(users).values({ id: uid, username: 'tester', passwordHash: hash, role: 'editor', createdAt: nowMs() }).run();
+const tok1 = createSession(uid);
+const tok2 = createSession(uid);
+assert.equal(getSessionUser(tok1)?.username, 'tester');
+assert.equal(getSessionUser(tok2)?.username, 'tester');
+invalidateUserSessions(uid, tok1);
+assert.equal(getSessionUser(tok1)?.username, 'tester', 'kept current session');
+assert.equal(getSessionUser(tok2), null, 'other session invalidated');
+invalidateUserSessions(uid);
+assert.equal(getSessionUser(tok1), null, 'all sessions invalidated');
+
+// 4. Snapshot version numbering survives deletions (MAX + 1)
+const pid = crypto.randomUUID();
+const sid = crypto.randomUUID();
+db.insert(projects)
+  .values({
+    id: pid,
+    name: 'Test Proj',
+    platform: 'web',
+    targetStack: 'html',
+    createdAt: nowMs(),
+    updatedAt: nowMs(),
+  })
+  .run();
+db.insert(screens)
+  .values({
+    id: sid,
+    projectId: pid,
+    slug: 'home',
+    title: 'Home',
+    orderIndex: 0,
+    createdAt: nowMs(),
+    updatedAt: nowMs(),
+  })
+  .run();
+
+assert.equal(nextSnapshotVersion(sid), 1);
+const snap1 = crypto.randomUUID();
+const snap2 = crypto.randomUUID();
+db.insert(screenSnapshots)
+  .values({ id: snap1, screenId: sid, versionNumber: 1, label: 'v1', htmlContent: '<p>1</p>', createdAt: nowMs() })
+  .run();
+db.insert(screenSnapshots)
+  .values({ id: snap2, screenId: sid, versionNumber: 2, label: 'v2', htmlContent: '<p>2</p>', createdAt: nowMs() })
+  .run();
+// Delete snap1 -> remaining has versionNumber 2; next must be 3, NOT 2!
+db.delete(screenSnapshots).where((await import('drizzle-orm')).eq(screenSnapshots.id, snap1)).run();
+assert.equal(nextSnapshotVersion(sid), 3, 'snapshot version increments from MAX even after deletion');
+
+// 5. AppBuild state restores from completed ai_jobs after restart (when RAM map is empty)
+const buildJobId = crypto.randomUUID();
+db.insert(aiJobs)
+  .values({
+    id: buildJobId,
+    projectId: pid,
+    jobType: 'build_app',
+    status: 'completed',
+    resultJson: JSON.stringify({
+      preset: 'next-hono-pg',
+      fileCount: 7,
+      files: [{ path: 'package.json', content: '{}' }],
+      conflicts: [],
+      warnings: ['test warning'],
+      steps: [
+        { key: 'db', title: 'Skema database', status: 'done', fileCount: 2 },
+        { key: 'api', title: 'Backend & API', status: 'done', fileCount: 2 },
+        { key: 'client', title: 'Frontend ter-wire', status: 'done', fileCount: 2 },
+        { key: 'infra', title: 'Manifest & deployment', status: 'done', fileCount: 1 },
+      ],
+    }),
+    createdAt: nowMs(),
+    updatedAt: nowMs(),
+  })
+  .run();
+const restored = getAppBuild(pid);
+assert.ok(restored, 'restored build state from DB');
+assert.equal(restored!.status, 'completed');
+assert.equal(restored!.presetId, 'next-hono-pg');
+assert.equal(restored!.jobId, buildJobId);
+assert.equal(restored!.fileCount, 7);
+assert.equal(restored!.steps[0].fileCount, 2);
+
+// 6. Fullstack stack preset resolution
+assert.equal(resolveBestPresetId({ frontend: 'Next.js 15 App Router', backend: 'Hono 4', database: 'PostgreSQL 16' }), 'next-hono-pg');
+assert.equal(resolveBestPresetId({ frontend: 'React 19', backend: 'Express 4', database: 'MySQL 8' }), 'react-express-mysql');
+assert.equal(resolveBestPresetId({ frontend: 'React 19', backend: 'Hono 4', database: 'SQLite (better-sqlite3)' }), 'react-hono-sqlite');
+assert.equal(resolveBestPresetId({ frontend: 'HTML5', backend: 'Supabase BaaS', database: 'PostgreSQL (Supabase)' }), 'html-supabase');
+assert.equal(mapFrontendToTargetStack('Vue 3 + Vite'), 'vue');
+assert.equal(presetToFullstackConfig('react-hono-sqlite').database, 'SQLite (better-sqlite3)');
+
+// 7. Polyglot stack profile resolution (Laravel, CI3, Go+MongoDB, Rust+SQLite)
+const laravel = resolveStackProfile({ frontend: 'Laravel Blade / Livewire', backend: 'PHP — Laravel 11/12', database: 'MariaDB 11' });
+assert.equal(laravel.ecosystem, 'laravel');
+assert.ok(laravel.requiredFiles.includes('composer.json') && laravel.requiredFiles.includes('routes/api.php'));
+assert.ok(laravel.ownership.db.includes('database/'));
+
+const ci3 = resolveStackProfile({ frontend: 'CodeIgniter 3 Views', backend: 'PHP — CodeIgniter 3', database: 'MySQL 8' });
+assert.equal(ci3.ecosystem, 'ci3');
+assert.ok(ci3.ownership.api.includes('application/controllers/'));
+
+const goMongo = resolveStackProfile({ frontend: 'React 19', backend: 'Go (Golang) — Gin Framework', database: 'MongoDB 7 (NoSQL Document)' });
+assert.equal(goMongo.ecosystem, 'go');
+assert.equal(goMongo.isMongo, true);
+assert.ok(goMongo.ownership.client.includes('frontend/'));
+
+const rustSqlite = resolveStackProfile({ frontend: 'Vue 3', backend: 'Rust — Axum', database: 'SQLite' });
+assert.equal(rustSqlite.ecosystem, 'rust');
+assert.ok(rustSqlite.ownership.infra.includes('Cargo.toml'));
+
+// 8. Polyglot live preview renderer (Blade, PHP CI, React JSX, Vue)
+const bladeFiles = [
+  { path: 'resources/views/layouts/app.blade.php', content: '<div class="shell">@yield("content")</div>' },
+  {
+    path: 'resources/views/products.blade.php',
+    content: '@extends("layouts.app")\n@section("content")\n<main><h1>{{ $title }}</h1>@foreach($items as $item)<div>{{ $item->price }}</div>@endforeach</main>\n@endsection',
+  },
+];
+const bladeOut = renderGeneratedFileToPreviewHtml(bladeFiles[1], bladeFiles);
+assert.ok(bladeOut.includes('class="shell"') && bladeOut.includes('Rp 145.000'), 'Blade extends + foreach rendered');
+
+const jsxFiles = [
+  { path: 'src/components/Navbar.tsx', content: 'export function Navbar(){ return (<nav className="bg-white">Menu</nav>); }' },
+  { path: 'src/pages/Dashboard.tsx', content: 'export default function Dashboard(){ return (<div className="p-4"><Navbar /><h1>{statsTitle}</h1></div>); }' },
+];
+const jsxOut = renderGeneratedFileToPreviewHtml(jsxFiles[1], jsxFiles);
+assert.ok(jsxOut.includes('class="bg-white"') && jsxOut.includes('class="p-4"'), 'React JSX + local component rendered');
+
+const ciPhpOut = renderGeneratedFileToPreviewHtml(
+  { path: 'application/views/orders.php', content: '<section class="container"><h2><?= $heading ?></h2></section>' },
+  [],
+);
+assert.ok(ciPhpOut.includes('class="container"') && !ciPhpOut.includes('<?='), 'PHP view rendered cleanly');
+
+// 9. Inline file update inside latest completed AppBuild + traversal rejection
+const fileEditRes = updateAppBuildFile(pid, 'package.json', '{"name":"edited"}');
+assert.equal(fileEditRes.ok, true);
+assert.equal(fileEditRes.fileCount, 1);
+assert.throws(() => updateAppBuildFile(pid, '../outside.txt', 'bad'), /tidak valid/i);
+
+// 10. STB SQLite maintenance pruning preserves newest completed build_app per project
+const oldTs = nowMs() - 45 * 24 * 3600 * 1000;
+const oldGenId = crypto.randomUUID();
+const oldBuildId = crypto.randomUUID();
+const runningJobId = crypto.randomUUID();
+db.insert(aiJobs)
+  .values([
+    { id: oldGenId, projectId: pid, jobType: 'generate_screen', status: 'completed', createdAt: oldTs, updatedAt: oldTs },
+    { id: oldBuildId, projectId: pid, jobType: 'build_app', status: 'completed', createdAt: oldTs, updatedAt: oldTs },
+    { id: runningJobId, projectId: pid, jobType: 'generate_screen', status: 'running', createdAt: oldTs, updatedAt: oldTs },
+  ])
+  .run();
+
+const statsBefore = getDbMaintenanceStats(30);
+assert.ok(statsBefore.prunableJobs >= 2, 'prunableJobs detects old completed jobs');
+const pruned = pruneOldJobs(30);
+assert.ok(pruned.deletedJobs >= 2, 'deleted old finished jobs');
+assert.equal(pruned.walCheckpointed, true);
+assert.equal(getAppBuild(pid)?.jobId, buildJobId, 'newest completed build_app preserved');
+const remainingIds = new Set(db.select({ id: aiJobs.id }).from(aiJobs).all().map((r) => r.id));
+assert.ok(!remainingIds.has(oldGenId), 'old generate_screen removed');
+assert.ok(!remainingIds.has(oldBuildId), 'older superseded build_app removed');
+assert.ok(remainingIds.has(runningJobId), 'running job preserved');
+
+console.log('check-core: OK');

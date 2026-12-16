@@ -5,7 +5,7 @@ import path from 'node:path';
 import * as schema from './schema.js';
 
 const DATA_DIR = process.env.KF_DATA_DIR || '/data';
-const DB_PATH = process.env.KF_DB_PATH || path.join(DATA_DIR, 'kanvasforge.db');
+export const DB_PATH = process.env.KF_DB_PATH || path.join(DATA_DIR, 'kanvasforge.db');
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS projects (
   sitemap_json TEXT NOT NULL DEFAULT '[]', shared_layout TEXT NOT NULL DEFAULT '',
   project_dna_html TEXT NOT NULL DEFAULT '',
   disabled_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+  project_type TEXT NOT NULL DEFAULT 'uiux',
   app_stack_preset TEXT NOT NULL DEFAULT 'react-hono-pg',
+  app_config_json TEXT NOT NULL DEFAULT '{}',
   app_spec_json TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS screens (
@@ -103,7 +105,20 @@ if (!projectCols.some((c) => c.name === 'app_stack_preset')) {
 if (!projectCols.some((c) => c.name === 'app_spec_json')) {
   sqlite.exec("ALTER TABLE projects ADD COLUMN app_spec_json TEXT NOT NULL DEFAULT ''");
 }
+if (!projectCols.some((c) => c.name === 'project_type')) {
+  sqlite.exec("ALTER TABLE projects ADD COLUMN project_type TEXT NOT NULL DEFAULT 'uiux'");
+}
+if (!projectCols.some((c) => c.name === 'app_config_json')) {
+  sqlite.exec("ALTER TABLE projects ADD COLUMN app_config_json TEXT NOT NULL DEFAULT '{}'");
+}
 
 export const db = drizzle(sqlite, { schema });
 export { sqlite };
 export const nowMs = () => Date.now();
+
+export function nextSnapshotVersion(screenId: string): number {
+  const row = sqlite
+    .prepare('SELECT COALESCE(MAX(version_number), 0) as maxVer FROM screen_snapshots WHERE screen_id = ?')
+    .get(screenId) as { maxVer: number } | undefined;
+  return (row?.maxVer ?? 0) + 1;
+}

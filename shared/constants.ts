@@ -44,4 +44,37 @@ export const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 
 export const JOB_MODEL_ROLES = ['architectModel', 'designerModel', 'patcherModel', 'compilerModel', 'fallbackModel'] as const;
 
-export const SKILL_CONTEXT_TAGS = ['always', 'dashboard', 'landing', 'mobile', 'forms'] as const;
+export const SKILL_CONTEXT_TAGS = [
+  'always',
+  'dashboard',
+  'landing',
+  'mobile',
+  'forms',
+  'stack:tailwind',
+  'stack:bootstrap',
+  'stack:react',
+  'stack:nextjs',
+  'stack:vue',
+  'stack:svelte',
+  'stack:angular',
+  'stack:astro',
+  'stack:solid',
+  'stack:htmx',
+  'stack:livewire',
+  'stack:inertia',
+  'stack:node',
+  'stack:laravel',
+  'stack:ci4',
+  'stack:ci3',
+  'stack:go',
+  'stack:rust',
+  'stack:python',
+  'stack:jvm-dotnet',
+  'stack:ruby-elixir',
+  'stack:supabase',
+  'stack:postgres',
+  'stack:mysql',
+  'stack:sqlite',
+  'stack:mongodb',
+  'stack:redis',
+] as const;

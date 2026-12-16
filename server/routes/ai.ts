@@ -3,14 +3,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import archiver from 'archiver';
-import { db, nowMs } from '../db/index.js';
+import { db, nextSnapshotVersion, nowMs } from '../db/index.js';
 import { projects, screens, comments, assets, screenSnapshots, screenMessages } from '../db/schema.js';
-import { eq, asc } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { createJob, getJob } from '../services/jobRunner.js';
 import { composeSystemPrompt, ensureProjectDna, pickModelForJob } from '../services/skillEngine.js';
 import { getRouterConfig } from '../services/settingsService.js';
-import { replaceElementByUid, replaceSharedPart, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
+import { replaceElementByUid, replaceSharedPart, safeRepoPath, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
 import { cancelBatch, getBatch, startBatch } from '../services/batchRunner.js';
 import { buildSpecContext, screensDigestForSpec } from '../services/appSpec.js';
 import { APP_PRESETS } from '../../shared/appPresets.js';
@@ -124,6 +124,9 @@ aiRoutes.post('/start', async (c) => {
   const jobType = body.jobType as JobType;
   const cfg = getRouterConfig();
   const model = pickModelForJob(jobType, cfg);
+  if (!cfg.baseUrl?.trim() || (!model?.trim() && !cfg.fallbackModel?.trim())) {
+    return c.json({ error: 'Konfigurasi AI Router belum lengkap (atur Base URL & model di Pengaturan).' }, 400);
+  }
   const projectId = body.projectId || undefined;
   const screenId = body.screenId || undefined;
   const input = body.input || {};
@@ -286,9 +289,20 @@ aiRoutes.post('/start', async (c) => {
       const project = projectId ? requireProject(projectId) : null;
       const screen = screenId ? db.select().from(screens).where(eq(screens.id, screenId)).get() : null;
       if (!project || !screen) return c.json({ error: 'projectId & screenId required' }, 400);
-      const openComments = (input.commentIds as string[] | undefined)
-        ? db.select().from(comments).all().filter((cm) => (input.commentIds as string[]).includes(cm.id))
-        : db.select().from(comments).where(eq(comments.screenId, screen.id)).all().filter((cm) => cm.status === 'open');
+      const requestedIds = Array.isArray(input.commentIds)
+        ? (input.commentIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      const openComments = requestedIds.length
+        ? db
+            .select()
+            .from(comments)
+            .where(and(eq(comments.screenId, screen.id), inArray(comments.id, requestedIds)))
+            .all()
+        : db
+            .select()
+            .from(comments)
+            .where(and(eq(comments.screenId, screen.id), eq(comments.status, 'open')))
+            .all();
       if (!openComments.length) return c.json({ error: 'No open comments to apply' }, 400);
       messages = [{ role: 'user', content: APPLY_COMMENTS_PROMPT(screen.title, screen.htmlContent, openComments, '') }];
       break;
@@ -419,6 +433,23 @@ aiRoutes.post('/start', async (c) => {
       const ctx = buildSpecContext(project.id);
       if (!ctx) return c.json({ error: 'Project not found' }, 404);
       const preset = APP_PRESETS.find((p) => p.id === project.appStackPreset) || APP_PRESETS[0];
+      let stackDetails = '';
+      if (project.appConfigJson && project.appConfigJson !== '{}') {
+        try {
+          const cfgObj = JSON.parse(project.appConfigJson) as Record<string, unknown>;
+          const parts = [
+            cfgObj.frontend ? `Frontend: ${cfgObj.frontend}` : '',
+            cfgObj.backend ? `Backend: ${cfgObj.backend}` : '',
+            cfgObj.database ? `Database: ${cfgObj.database}` : '',
+            cfgObj.orm ? `ORM: ${cfgObj.orm}` : '',
+            cfgObj.authStrategy ? `Auth strategy: ${cfgObj.authStrategy} (${cfgObj.authLabel || ''})` : '',
+            Array.isArray(cfgObj.features) && cfgObj.features.length ? `Required features: ${cfgObj.features.join(', ')}` : '',
+          ].filter(Boolean);
+          stackDetails = parts.join('\n');
+        } catch {
+          stackDetails = '';
+        }
+      }
       messages = [
         {
           role: 'user',
@@ -428,6 +459,7 @@ aiRoutes.post('/start', async (c) => {
             platform: project.platform,
             presetId: preset.id,
             presetName: preset.name,
+            stackDetails: stackDetails || undefined,
             screensDigest: screensDigestForSpec(ctx),
             presetList: APP_PRESETS.map((p) => `${p.id} (${p.name})`).join(', '),
           }),
@@ -488,12 +520,11 @@ aiRoutes.post('/apply-patches', async (c) => {
   }
 
   if (body?.snapshot !== false && applied.length) {
-    const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screen.id)).all().length;
     db.insert(screenSnapshots)
       .values({
         id: crypto.randomUUID(),
         screenId: screen.id,
-        versionNumber: last + 1,
+        versionNumber: nextSnapshotVersion(screen.id),
         label: 'before AI patch',
         htmlContent: screen.htmlContent,
         statesJson: screen.statesJson,
@@ -541,12 +572,11 @@ aiRoutes.post('/apply-patches', async (c) => {
         }
       }
       if (changed) {
-        const sibSnaps = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, sib.id)).all().length;
         db.insert(screenSnapshots)
           .values({
             id: crypto.randomUUID(),
             screenId: sib.id,
-            versionNumber: sibSnaps + 1,
+            versionNumber: nextSnapshotVersion(sib.id),
             label: 'global shared-part sync',
             htmlContent: sib.htmlContent,
             statesJson: sib.statesJson,
@@ -614,12 +644,11 @@ aiRoutes.post('/apply-chat', async (c) => {
   }
 
   if (changed && html !== screen.htmlContent) {
-    const last = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screen.id)).all().length;
     db.insert(screenSnapshots)
       .values({
         id: crypto.randomUUID(),
         screenId: screen.id,
-        versionNumber: last + 1,
+        versionNumber: nextSnapshotVersion(screen.id),
         label: 'before AI chat',
         htmlContent: screen.htmlContent,
         statesJson: screen.statesJson,
@@ -980,24 +1009,29 @@ aiRoutes.post('/batch/:projectId/cancel', (c) => {
   return c.json({ ok: cancelBatch(c.req.param('projectId')) });
 });
 
-// POST /api/ai/export-zip — build zip from completed compile_code job + physical uploaded assets
+// POST /api/ai/export-zip — build zip from completed compile_code / build_app job + physical uploaded assets
 aiRoutes.post('/export-zip', async (c) => {
   const body = await c.req.json<{ jobId?: string }>().catch(() => null);
   const job = body?.jobId ? getJob(body.jobId) : null;
   if (!job || job.status !== 'completed' || !job.resultJson) return c.json({ error: 'Job not completed' }, 400);
-  let result: { files?: CompiledFile[] };
+  let result: { files?: CompiledFile[]; preset?: string };
   try {
     result = extractJson(job.resultJson);
   } catch {
     return c.json({ error: 'Invalid AI JSON output' }, 500);
   }
-  const files = (result.files || []).filter((f) => f.path && typeof f.content === 'string');
+  const files = (result.files || [])
+    .map((f) => ({ path: safeRepoPath(f.path), content: f.content }))
+    .filter((f): f is CompiledFile => Boolean(f.path) && typeof f.content === 'string');
   if (!files.length) return c.json({ error: 'No files in result' }, 400);
 
   const project = job.projectId ? requireProject(job.projectId) : null;
   const projectAssets = project ? db.select().from(assets).where(eq(assets.projectId, project.id)).all() : [];
-  const assetDir =
-    project?.targetStack === 'html'
+  const assetDir = result.preset
+    ? result.preset === 'html-supabase'
+      ? 'assets'
+      : 'public/assets'
+    : project?.targetStack === 'html'
       ? 'assets'
       : project?.targetStack === 'svelte'
         ? 'static/assets'
@@ -1019,7 +1053,7 @@ aiRoutes.post('/export-zip', async (c) => {
     const out = fs.createWriteStream(zipPath);
     archive.pipe(out);
     for (const f of files) {
-      archive.append(f.content, { name: f.path.replace(/^\/+/, '') });
+      archive.append(f.content, { name: f.path });
     }
     if (project) {
       for (const a of projectAssets) {

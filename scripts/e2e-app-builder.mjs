@@ -220,7 +220,7 @@ async function main() {
     const skillRows = await call('GET', '/api/skills');
     const backendSkills = skillRows.filter((s) => s.category === 'backend');
     assert.ok(backendSkills.length >= 9, `backend skills seeded: ${backendSkills.length}`);
-    assert.ok(skillRows.length >= 33, `total skills: ${skillRows.length}`);
+    assert.ok(skillRows.length >= 60, `total skills: ${skillRows.length}`);
     assert.equal(skillRows.find((s) => s.id === '30-frontend-data-wiring').category, 'craft');
     const specSkill = skillRows.find((s) => s.id === '24-app-spec-contract');
     assert.deepEqual(specSkill.taskScopes, ['spec']);
@@ -262,8 +262,36 @@ async function main() {
     );
     assert.ok(finished.conflicts.includes('package.json'), 'duplicate path recorded as conflict');
 
+    // 3b. Files endpoint exposes generated files for File Explorer & Live Preview + inline edit
+    const filesRes = await call('GET', `/api/app/${project.id}/files`);
+    assert.ok(Array.isArray(filesRes.files) && filesRes.files.length >= 8, 'app files endpoint returns generated files');
+    assert.ok(filesRes.files.some((f) => f.path === 'src/main.tsx'), 'files endpoint includes client files');
+    await call('PUT', `/api/app/${project.id}/files`, { path: '../evil.txt', content: 'nope' }, 400);
+    await call('PUT', `/api/app/${project.id}/files`, { path: 'src/main.tsx', content: '// Edited inline\nconsole.log("ok");' });
+    const filesAfterEdit = await call('GET', `/api/app/${project.id}/files`);
+    assert.equal(filesAfterEdit.files.find((f) => f.path === 'src/main.tsx')?.content, '// Edited inline\nconsole.log("ok");', 'inline file edit persisted');
+
+    // 3c. Sync spec pages -> Kanvas screens
+    const syncRes = await call('POST', `/api/app/${project.id}/sync-screens`, { spec: SPEC });
+    assert.equal(syncRes.ok, true, 'sync-screens succeeds');
+    assert.ok(syncRes.totalScreens >= SPEC.pages.length, 'all spec pages exist as screens');
+
+    // 3d. Rebuild a single step (`infra`) without overwriting client stage
+    await call('POST', `/api/app/${project.id}/rebuild-step`, { step: 'infra' });
+    const rebuiltInfra = await waitFor(async () => {
+      const res = await call('GET', `/api/app/${project.id}`);
+      return res.state?.status === 'completed' || res.state?.status === 'failed' ? res.state : null;
+    }, 'rebuild-step infra');
+    assert.equal(rebuiltInfra.status, 'completed', `rebuild-step failed: ${rebuiltInfra.error}`);
+    const filesAfterRebuild = await call('GET', `/api/app/${project.id}/files`);
+    assert.equal(
+      filesAfterRebuild.files.find((f) => f.path === 'src/main.tsx')?.content,
+      '// Edited inline\nconsole.log("ok");',
+      'partial rebuild preserved client file edit',
+    );
+
     // 4. ZIP export + contents
-    const zipInfo = await call('POST', '/api/ai/export-zip', { jobId: finished.jobId });
+    const zipInfo = await call('POST', '/api/ai/export-zip', { jobId: rebuiltInfra.jobId });
     assert.ok(zipInfo.url.endsWith('.zip'), 'zip url');
     const zipRes = await rawGet(zipInfo.url);
     assert.equal(zipRes.status, 200);
@@ -313,6 +341,22 @@ async function main() {
     });
     assert.equal(viewerBuild.status, 403, 'viewer cannot build');
 
+    const viewerCancel = await fetch(`${BASE}/api/jobs/${specJob.jobId}/cancel`, {
+      method: 'POST',
+      headers: { Cookie: viewerCookie },
+    });
+    assert.equal(viewerCancel.status, 403, 'viewer cannot cancel job');
+
+    // 8b. Share PIN rate-limiting across screen endpoint
+    const shareRes = await call('POST', `/api/share/admin/project/${project.id}`, { pin: '1234', allowComments: true });
+    const screenRows = await call('GET', `/api/projects/${project.id}/screens`);
+    for (let i = 0; i < 5; i++) {
+      const badPin = await fetch(`${BASE}/api/share/${shareRes.token}/screens/${screenRows[0].id}?pin=9999`);
+      assert.equal(badPin.status, 401, `bad PIN attempt ${i + 1}`);
+    }
+    const lockedPin = await fetch(`${BASE}/api/share/${shareRes.token}/screens/${screenRows[0].id}?pin=9999`);
+    assert.equal(lockedPin.status, 429, 'share PIN brute-force locked on sub-route');
+
     // 9. Cancel a running build
     const cancelProj = await call('POST', '/api/projects', { name: 'Cancel Demo', platform: 'web', targetStack: 'html' });
     SLOW_RESPONSE = true;
@@ -326,6 +370,14 @@ async function main() {
     }, 'cancel state', 20_000);
     assert.equal(cancelledState.status, 'cancelled');
     SLOW_RESPONSE = false;
+
+    // 10. STB SQLite maintenance endpoints (admin only)
+    const maintStats = await call('GET', '/api/settings/maintenance');
+    assert.ok(typeof maintStats.dbBytes === 'number' && maintStats.totalJobs >= 1, 'maintenance stats returned');
+    const pruneRes = await call('POST', '/api/settings/maintenance/prune', { keepDays: 30, vacuum: false });
+    assert.equal(pruneRes.ok, true, 'maintenance prune succeeds');
+    const viewerMaint = await fetch(`${BASE}/api/settings/maintenance`, { headers: { Cookie: viewerCookie } });
+    assert.equal(viewerMaint.status, 403, 'viewer blocked from maintenance stats');
 
     console.log('e2e-app-builder: OK');
     console.log(`  stages: ${finished.steps.map((s) => `${s.key}=${s.fileCount}f`).join(' ')}`);

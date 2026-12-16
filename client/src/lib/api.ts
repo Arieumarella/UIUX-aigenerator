@@ -1,4 +1,4 @@
-import type { AppSpec, UserRole } from '../../../shared/types';
+import type { AppPresetId, AppSpec, FullstackStackConfig, ProjectType, UserRole } from '../../../shared/types';
 
 // Typed fetch client
 export class ApiError extends Error {
@@ -19,7 +19,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
           : undefined,
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: unknown = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text.slice(0, 200) };
+    }
+  }
   const isPublicShare = path.startsWith('/api/share/') && !path.startsWith('/api/share/admin/');
   if (res.status === 401 && !path.startsWith('/api/auth/') && !isPublicShare) {
     if (location.pathname !== '/') location.replace('/');
@@ -47,6 +54,9 @@ export interface ProjectRow {
   platform: string;
   targetStack: string;
   stylePreset: string;
+  projectType?: ProjectType;
+  appStackPreset?: AppPresetId;
+  appConfigJson?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -57,6 +67,8 @@ export interface ProjectFull extends ProjectRow {
   sharedLayout: string;
   projectDnaHtml: string;
   disabledSkillIdsJson: string;
+  appConfigJson?: string;
+  appSpecJson?: string;
 }
 export interface ScreenRow {
   id: string;
@@ -267,7 +279,17 @@ export interface AppBuildStateRow {
 
 export interface AppStateResponse {
   projectId: string;
+  projectType?: ProjectType;
   presetId: string;
+  appConfig?: FullstackStackConfig | null;
   spec: AppSpec | null;
   state: AppBuildStateRow | null;
+}
+
+export interface AppFilesResponse {
+  jobId: string | null;
+  preset: string;
+  files: { path: string; content: string }[];
+  conflicts: string[];
+  warnings: string[];
 }

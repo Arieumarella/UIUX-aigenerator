@@ -1,8 +1,49 @@
+import crypto from 'node:crypto';
 import type { Context, MiddlewareHandler, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
+import { asc, eq } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import { users } from '../db/schema.js';
 import { getSessionUser } from '../services/authService.js';
+import { verifyMcpToken } from '../services/settingsService.js';
 import { SESSION_COOKIE } from '../../shared/constants.js';
 import type { UserRole } from '../../shared/types.js';
+
+const INTERNAL_LOOPBACK_SECRET = crypto.randomBytes(32).toString('hex');
+export const INTERNAL_LOOPBACK_HEADER = 'x-kf-internal-token';
+
+export function getInternalLoopbackSecret(): string {
+  return INTERNAL_LOOPBACK_SECRET;
+}
+
+function verifyInternalSecret(candidate: string | undefined): boolean {
+  if (!candidate || candidate.length !== INTERNAL_LOOPBACK_SECRET.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(INTERNAL_LOOPBACK_SECRET));
+}
+
+export function resolveMcpActor(): AuthUser | null {
+  const adminRow = db
+    .select({ id: users.id, username: users.username, role: users.role })
+    .from(users)
+    .where(eq(users.role, 'admin'))
+    .orderBy(asc(users.createdAt))
+    .get();
+  if (adminRow) return { id: adminRow.id, username: adminRow.username, role: adminRow.role as UserRole };
+  const anyUser = db
+    .select({ id: users.id, username: users.username, role: users.role })
+    .from(users)
+    .orderBy(asc(users.createdAt))
+    .get();
+  return anyUser ? { id: anyUser.id, username: anyUser.username, role: anyUser.role as UserRole } : null;
+}
+
+export function extractBearerOrMcpToken(c: Context): string {
+  const auth = c.req.header('Authorization') || '';
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim();
+  }
+  return (c.req.header('X-MCP-Token') || '').trim();
+}
 
 export function clientIp(c: Context): string {
   return (
@@ -18,11 +59,23 @@ declare module 'hono' {
   interface ContextVariableMap { user: AuthUser; sessionToken: string }
 }
 
-// Attaches user if session valid; does not block.
+// Attaches user if session cookie, MCP token, or internal loopback token is valid; does not block.
 export async function attachUser(c: Context, next: Next) {
   const token = getCookie(c, SESSION_COOKIE);
   const user = getSessionUser(token);
-  if (user) { c.set('user', user); c.set('sessionToken', token!); }
+  if (user) {
+    c.set('user', user);
+    c.set('sessionToken', token!);
+  } else if (verifyInternalSecret(c.req.header(INTERNAL_LOOPBACK_HEADER))) {
+    const actor = resolveMcpActor();
+    if (actor) c.set('user', actor);
+  } else {
+    const bearer = extractBearerOrMcpToken(c);
+    if (verifyMcpToken(bearer)) {
+      const actor = resolveMcpActor();
+      if (actor) c.set('user', actor);
+    }
+  }
   await next();
 }
 

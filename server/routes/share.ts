@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +18,7 @@ import {
   components,
 } from '../db/schema.js';
 import { eq, asc } from 'drizzle-orm';
-import { requireAuth, requireRole } from '../middleware/auth.js';
+import { requireAuth, requireRole, clientIp } from '../middleware/auth.js';
 import { UPLOADS_DIR } from './assets.js';
 import { decryptSecret } from '../services/crypto.js';
 import { getRouterConfig, saveRouterConfig } from '../services/settingsService.js';
@@ -225,26 +225,43 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
   }
 });
 
-// ---- Public share access (PIN gate) ----
+// ---- Public share access (PIN gate with shared rate limiter) ----
 const attempts = new Map<string, number[]>();
+const PIN_WINDOW_MS = 15 * 60 * 1000;
+
+function checkSharePin(
+  c: Context,
+  link: { pinHash: string | null; token: string },
+): { pin: string; blocked?: Response } {
+  const pin = c.req.query('pin') || c.req.header('X-Share-Pin') || '';
+  if (!link.pinHash) return { pin };
+
+  const key = `${link.token}:${clientIp(c)}`;
+  const now = Date.now();
+  const recent = (attempts.get(key) || []).filter((t) => now - t < PIN_WINDOW_MS);
+  if (recent.length >= 5) {
+    const retryAfter = Math.ceil((recent[0] + PIN_WINDOW_MS - now) / 1000);
+    return {
+      pin,
+      blocked: c.json({ error: 'Too many PIN attempts. Try again in 15 minutes.' }, 429, {
+        'Retry-After': String(Math.max(1, retryAfter)),
+      }),
+    };
+  }
+  if (!verifySharePin(link, pin)) {
+    recent.push(now);
+    attempts.set(key, recent);
+    return { pin, blocked: c.json({ error: 'Invalid PIN', requiresPin: true }, 401) };
+  }
+  attempts.delete(key);
+  return { pin };
+}
 
 shareRoutes.get('/:token', async (c) => {
   const link = db.select().from(shareLinks).where(eq(shareLinks.token, c.req.param('token'))).get();
   if (!link || !link.isActive) return c.json({ error: 'Invalid link' }, 404);
-  const ip = c.req.header('CF-Connecting-IP') || 'unknown';
-  const now = Date.now();
-  const recent = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
-  if (recent.length >= 5) return c.json({ error: 'Too many PIN attempts. Try again in 15 minutes.' }, 429);
-
-  if (link.pinHash) {
-    const pin = c.req.query('pin') || c.req.header('X-Share-Pin') || '';
-    if (!verifySharePin(link, pin)) {
-      recent.push(now);
-      attempts.set(ip, recent);
-      return c.json({ error: 'Invalid PIN', requiresPin: true }, 401);
-    }
-    attempts.delete(ip);
-  }
+  const { blocked } = checkSharePin(c, link);
+  if (blocked) return blocked;
 
   const project = db.select().from(projects).where(eq(projects.id, link.projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
@@ -274,8 +291,8 @@ shareRoutes.get('/:token', async (c) => {
 shareRoutes.get('/:token/screens/:screenId', (c) => {
   const link = db.select().from(shareLinks).where(eq(shareLinks.token, c.req.param('token'))).get();
   if (!link || !link.isActive) return c.json({ error: 'Invalid link' }, 404);
-  const pin = c.req.query('pin') || c.req.header('X-Share-Pin') || '';
-  if (!verifySharePin(link, pin)) return c.json({ error: 'Invalid PIN', requiresPin: true }, 401);
+  const { pin, blocked } = checkSharePin(c, link);
+  if (blocked) return blocked;
 
   const screen = db.select().from(screens).where(eq(screens.id, c.req.param('screenId'))).get();
   if (!screen || screen.projectId !== link.projectId) return c.json({ error: 'Not found' }, 404);
@@ -293,8 +310,8 @@ shareRoutes.get('/:token/screens/:screenId', (c) => {
 shareRoutes.get('/:token/assets/:assetId', (c) => {
   const link = db.select().from(shareLinks).where(eq(shareLinks.token, c.req.param('token'))).get();
   if (!link || !link.isActive) return c.json({ error: 'Invalid link' }, 404);
-  const pin = c.req.query('pin') || c.req.header('X-Share-Pin') || '';
-  if (!verifySharePin(link, pin)) return c.json({ error: 'Invalid PIN', requiresPin: true }, 401);
+  const { blocked } = checkSharePin(c, link);
+  if (blocked) return blocked;
 
   const asset = db.select().from(assets).where(eq(assets.id, c.req.param('assetId'))).get();
   if (!asset || asset.projectId !== link.projectId) return c.json({ error: 'Not found' }, 404);
@@ -309,8 +326,8 @@ shareRoutes.get('/:token/assets/:assetId', (c) => {
 shareRoutes.post('/:token/comments', async (c) => {
   const link = db.select().from(shareLinks).where(eq(shareLinks.token, c.req.param('token'))).get();
   if (!link || !link.isActive || !link.allowComments) return c.json({ error: 'Comments disabled' }, 403);
-  const pin = c.req.query('pin') || c.req.header('X-Share-Pin') || '';
-  if (!verifySharePin(link, pin)) return c.json({ error: 'Invalid PIN' }, 401);
+  const { blocked } = checkSharePin(c, link);
+  if (blocked) return blocked;
 
   const body = await c.req
     .json<{

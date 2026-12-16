@@ -1,8 +1,15 @@
 // KanvasForge shared types
 export type Platform = 'web' | 'mobile' | 'desktop' | 'responsive';
 export type TargetStack = 'html' | 'react' | 'vue' | 'svelte';
+export type ProjectType = 'uiux' | 'fullstack';
 export type TaskScope = 'generate' | 'patch' | 'autofix' | 'compile';
-export type SkillContextTag = 'always' | 'dashboard' | 'landing' | 'mobile' | 'forms';
+export type SkillContextTag =
+  | 'always'
+  | 'dashboard'
+  | 'landing'
+  | 'mobile'
+  | 'forms'
+  | `stack:${string}`;
 export type UserRole = 'admin' | 'editor' | 'viewer';
 export type JobType =
   | 'prd_questions' | 'prd_generate' | 'extract_plan' | 'plan_screens' | 'generate_screen'
@@ -128,7 +135,27 @@ export type HostToBridge =
   | { type: 'KF_RUN_LINT' };
 
 // ---- App Builder (output full-stack) ----
-export type AppPresetId = 'react-hono-pg' | 'next-hono-pg' | 'react-express-mysql' | 'html-supabase';
+export type AppPresetId =
+  | 'react-hono-pg'
+  | 'next-hono-pg'
+  | 'react-express-mysql'
+  | 'react-hono-sqlite'
+  | 'html-supabase';
+
+export type AppArchitecture = 'decoupled' | 'monolith-mvc' | 'baas';
+
+export interface FullstackStackConfig {
+  mode?: 'custom' | 'preset';
+  presetId?: AppPresetId;
+  architecture?: AppArchitecture;
+  frontend: string;
+  backend: string;
+  database: string;
+  orm: string;
+  authStrategy: 'session' | 'jwt' | 'supabase' | 'custom';
+  authLabel: string;
+  features: string[];
+}
 
 export type AppFieldType =
   | 'string' | 'text' | 'number' | 'boolean' | 'date' | 'enum' | 'json' | 'uuid' | 'relation';

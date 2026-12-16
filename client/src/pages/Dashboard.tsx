@@ -365,6 +365,19 @@ export default function Dashboard() {
               const platformLabel = PLATFORMS.find((x) => x.id === p.platform)?.name || p.platform;
               const stackLabel = STACKS.find((x) => x.id === p.targetStack)?.name || p.targetStack;
               const styleLabel = STYLE_PRESETS.find((x) => x.id === p.stylePreset)?.name || p.stylePreset;
+              let fullstackSummary = p.appStackPreset || stackLabel;
+              if (p.projectType === 'fullstack' && p.appConfigJson && p.appConfigJson !== '{}') {
+                try {
+                  const cfg = JSON.parse(p.appConfigJson) as { backend?: string; database?: string };
+                  if (cfg.backend || cfg.database) {
+                    const beShort = (cfg.backend || '').split('(')[0].trim();
+                    const dbShort = (cfg.database || '').split('(')[0].trim();
+                    fullstackSummary = [beShort, dbShort].filter(Boolean).join(' · ');
+                  }
+                } catch {
+                  // fallback
+                }
+              }
 
               return (
                 <div
@@ -417,12 +430,17 @@ export default function Dashboard() {
                     </p>
 
                     <div className="flex flex-wrap gap-1.5 mt-auto">
+                      {p.projectType === 'fullstack' && (
+                        <span className="kf-badge bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                          Full-Stack
+                        </span>
+                      )}
                       <span className="kf-badge bg-primary-50 text-primary-700 dark:text-primary-400 border border-primary-200/70">
                         <PlatformIcon platform={p.platform} className="w-3 h-3" />
                         {platformLabel}
                       </span>
-                      <span className="kf-badge bg-panel-subtle text-fg-muted border border-line">
-                        {stackLabel}
+                      <span className="kf-badge bg-panel-subtle text-fg-muted border border-line max-w-44 truncate">
+                        {p.projectType === 'fullstack' ? fullstackSummary : stackLabel}
                       </span>
                       <span className="kf-badge bg-panel-subtle text-fg-subtle border border-line">
                         {styleLabel}

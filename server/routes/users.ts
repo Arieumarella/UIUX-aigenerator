@@ -4,7 +4,7 @@ import { eq, asc } from 'drizzle-orm';
 import { db, nowMs } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
-import { hashPassword } from '../services/authService.js';
+import { hashPassword, invalidateUserSessions } from '../services/authService.js';
 import type { UserRole } from '../../shared/types.js';
 
 export const usersRoutes = new Hono();
@@ -79,6 +79,7 @@ usersRoutes.post('/:id/reset-password', async (c) => {
   if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
 
   db.update(users).set({ passwordHash: hashPassword(body.newPassword) }).where(eq(users.id, id)).run();
+  invalidateUserSessions(id);
   return c.json({ ok: true });
 });
 

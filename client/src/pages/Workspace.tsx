@@ -1344,6 +1344,8 @@ export default function Workspace() {
           <AppBuildModal
             projectId={project.id}
             projectName={project.name}
+            screens={screens || []}
+            tokens={tokens}
             onClose={() => setAppBuildOpen(false)}
           />
         )}

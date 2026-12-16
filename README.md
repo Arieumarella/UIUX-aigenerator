@@ -1,289 +1,178 @@
 # KanvasForge
 
-**Self-hosted AI UI/UX Design Platform** — Generate, iterate, and ship production-ready web interfaces powered by LLM agents.
-
-## Overview
-
-KanvasForge adalah platform desain UI/UX berbasis AI yang memungkinkan user membuat landing page, dashboard, dan prototype web hanya dengan deskripsi natural language. Backend mengatur orkestrasi multi-agent (Architect, Designer, Patcher, Compiler) yang terhubung ke OpenAI-compatible router (9Router atau provider lain).
-
-**Current Version:** v1.1.0 (redesign glass morphism, dark mode, native canvas scroll)
-
-**Live Deployment:**
-- **Host:** STB B (192.168.100.24, ARM64, Docker)
-- **Port:** 3000
-- **GitHub:** https://github.com/Arieumarella/UIUX-aigenerator
-- **Domain (future):** via Cloudflare Tunnel
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Client (React 19 + Vite + TanStack Query + Zustand)       │
-│  - Dashboard: project list, glass UI, dark mode toggle     │
-│  - Workspace: live canvas iframe, element tree, chat        │
-│  - Settings: router config, theme, password change          │
-└─────────────────┬───────────────────────────────────────────┘
-                  │ HTTP/REST
-┌─────────────────▼───────────────────────────────────────────┐
-│  Server (Hono + better-sqlite3 + bcrypt)                    │
-│  - Auth: bcrypt login/register, session management          │
-│  - Projects: CRUD, workspace state, screen management       │
-│  - AI Router: multi-agent orchestration                     │
-│    • Architect → PRD generation                             │
-│    • Designer → HTML/CSS generation per screen              │
-│    • Patcher → element-level targeted edits                 │
-│    • Compiler → merge partial HTML into full page           │
-│  - Settings: router config, model roles, test endpoint      │
-└─────────────────┬───────────────────────────────────────────┘
-                  │ OpenAI-compatible API
-┌─────────────────▼───────────────────────────────────────────┐
-│  9Router (atau OpenAI/xAI/Groq/Anthropic via adapter)       │
-│  - Endpoint: https://9router.q-devstb.my.id/v1              │
-│  - Model: combo-coding-pertama-gan (semua role)             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## Tech Stack
-
-### Client
-- **React 19** + **TypeScript**
-- **Vite 7** (build tool)
-- **TailwindCSS 4** (styling, dark mode)
-- **TanStack Query v5** (server state)
-- **Zustand** (client state: theme, canvas zoom/pan)
-- **Lucide React** (icons)
-- **React Router v7** (routing)
-
-### Server
-- **Hono** (Edge runtime-compatible framework)
-- **better-sqlite3** (database: users, projects, screens)
-- **bcrypt** (password hashing)
-- **TypeScript**
-
-### Deployment
-- **Docker Compose** (multi-stage build)
-- **Node 20 Alpine** (ARM64 compatible)
-- **Rsync** (dist sync from STB A → STB B)
-- **mem_limit: 512m** (lightweight zero-build design)
-
-## Project Structure
-
-```
-kanvasforge/
-├── client/              # React frontend
-│   ├── src/
-│   │   ├── components/  # Reusable UI: CanvasBoard, ElementTree, PrdWizard
-│   │   ├── pages/       # Dashboard, WorkspacePage, SettingsPage, AuthPage
-│   │   ├── lib/         # API client, store (Zustand), utils
-│   │   ├── styles.css   # TailwindCSS + dark mode vars + glass morphism
-│   │   └── main.tsx     # Entry point, dark mode init
-│   ├── package.json
-│   └── vite.config.ts
-├── server/              # Hono backend
-│   ├── routes/          # auth.ts, projects.ts, settings.ts, ai.ts
-│   ├── services/        # aiService.ts (agent orchestration), settingsService.ts
-│   ├── db/              # database.ts (SQLite schema)
-│   └── index.ts         # Server entry
-├── shared/              # Shared TypeScript types
-│   └── types.ts
-├── docker-compose.yml   # Production deployment config
-├── Dockerfile           # Multi-stage: deps → build → runtime
-└── README.md            # This file
-```
-
-## Features (Current)
-
-### ✅ Implemented
-- **Auth:** bcrypt login/register, session-based, password change endpoint
-- **Dashboard:** Project grid, glass morphism cards, empty state CTA
-- **Dark Mode:** Global toggle (localStorage persist), smooth transition
-- **PRD Wizard:** 4-step flow (setup → questionnaire → review → auto-generate)
-- **Canvas:** Live iframe srcdoc preview, native scroll (trackpad 2-finger), Ctrl+scroll zoom
-- **Element Tree:** Hierarchical view, click to highlight on canvas
-- **Chat Panel:** Instruction input → Designer agent response
-- **Settings:** Router config (baseUrl, apiKey, 5 model roles, maxTokens, temperature), test connection
-
-### 🚧 Needs Redesign (User Feedback)
-- **Workspace layout** — current design "jelek banget" (user), needs total rework
-- **Glass morphism refinement** — backdrop blur, iOS-style panels
-- **Responsive breakpoints** — mobile layout optimization
-
-### 📋 Planned (Roadmap)
-- **Export:** Download HTML/CSS bundle, zip project
-- **Templates:** Pre-made landing page, dashboard, portfolio starters
-- **Version history:** Git-like snapshots per screen edit
-- **Collaboration:** Share project via public link
-- **Deployment:** One-click publish to Netlify/Vercel
-
-## Setup & Deployment
-
-### Development (STB A)
-
-```bash
-# Clone & install
-cd /root/agent-bridge
-git clone https://github.com/Arieumarella/UIUX-aigenerator.git kanvasforge
-cd kanvasforge
-npm install
-
-# Build client
-npm run build:client
-
-# Run server locally (dev)
-npm run dev:server  # Port 3001
-```
-
-### Production (STB B via Docker)
-
-```bash
-# From STB A: build & sync
-cd /root/agent-bridge/kanvasforge
-npm run build:client
-rsync -az --delete dist dist-server stb-b:/opt/kanvasforge/
-
-# On STB B: build & deploy
-ssh stb-b
-cd /opt/kanvasforge
-docker compose build app
-docker compose up -d --force-recreate app
-
-# Verify
-curl localhost:3000/api/health
-docker stats kanvasforge-app-1 --no-stream
-```
-
-## Configuration
-
-### Router Settings (via UI `/settings`)
-
-| Field | Example | Description |
-|-------|---------|-------------|
-| **Base URL** | `https://9router.q-devstb.my.id/v1` | OpenAI-compatible endpoint |
-| **API Key** | `sk-dc9f...e316` | Backend-stored, masked in UI |
-| **Architect Model** | `combo-coding-pertama-gan` | PRD generation |
-| **Designer Model** | `combo-coding-pertama-gan` | UI generation |
-| **Patcher Model** | `combo-coding-pertama-gan` | Element edits |
-| **Compiler Model** | `combo-coding-pertama-gan` | Merge partials |
-| **Fallback Model** | `combo-coding-pertama-gan` | Retry on failure |
-| **Max Tokens** | `8192` | Per-request limit |
-| **Temperature** | `0.4` | Creativity (0-2) |
-
-### Environment Variables
-
-```bash
-# .env (server)
-DATABASE_PATH=./data.sqlite
-SESSION_SECRET=random-secret-here
-PORT=3000
-```
-
-### Database Schema
-
-```sql
--- users (id, username, passwordHash, createdAt)
--- projects (id, name, description, userId, createdAt, updatedAt)
--- screens (id, projectId, slug, label, htmlContent, tokens, createdAt)
-```
-
-## API Endpoints
-
-### Auth
-- `POST /api/auth/register` — { username, password }
-- `POST /api/auth/login` — { username, password }
-- `POST /api/auth/logout`
-- `GET /api/auth/status` — { user: { username } }
-- `POST /api/auth/change-password` — { currentPassword, newPassword }
-
-### Projects
-- `GET /api/projects` — list user projects
-- `POST /api/projects` — { name, description }
-- `GET /api/projects/:id`
-- `DELETE /api/projects/:id`
-
-### Screens
-- `GET /api/projects/:projectId/screens`
-- `POST /api/projects/:projectId/screens` — { slug, label, htmlContent?, tokens? }
-- `PATCH /api/screens/:id` — { label?, htmlContent?, tokens? }
-
-### AI
-- `POST /api/ai/generate_prd` — { projectId, description, ...wizardAnswers }
-- `POST /api/ai/generate_screen` — { projectId, instruction, plan: { slug, label } }
-- `POST /api/ai/patch_element` — { screenId, elementUid, instruction }
-
-### Settings
-- `GET /api/settings/router` — router config (apiKey masked)
-- `PUT /api/settings/router` — save config
-- `POST /api/settings/router/test` — test connection
-
-## Credentials & Secrets
-
-**⚠️ JANGAN commit ke GitHub (sudah di .gitignore):**
-- `.env` files
-- `data.sqlite` (user data, password hashes)
-- API keys di kode (hanya placeholder `sk-...` boleh)
-
-**GitHub Token (auto-push):**
-- Stored securely in Hermes memory
-- User: Arieumarella
-- Scope: `repo`, no expiration
-- Usage: Hermes agent auto-push new projects
-
-**9Router API Key:**
-- Key: `sk-dc9f...e316` (stored in `/api/settings/router`, backend-only)
-- Endpoint: `https://9router.q-devstb.my.id/v1`
-- Model: `combo-coding-pertama-gan` (all roles)
-
-**Default User (dev):**
-- Username: `arie`
-- Password: bcrypt hashed in DB (ask maintainer)
-
-## Known Issues
-
-1. **Canvas scroll:** Implemented native scroll (overflow-auto), but old pan/drag code removed — test on trackpad
-2. **Dark mode flash:** `useEffect` in `main.tsx` might flash light theme on cold start — consider SSR or inline script
-3. **Bundle size:** 385 KB JS (gzip 118 KB) — consider code-splitting for Workspace page
-4. **Memory limit:** 512m container mem_limit OK for idle (40 MB), but heavy projects may spike
-5. **Responsive:** Dashboard glass cards not optimized for mobile (<640px)
-
-## Development Notes
-
-### Build Process
-1. **STB A:** `npm run build:client` (Vite) → `dist/` folder (SPA)
-2. **Rsync:** `dist/` + `dist-server/` → STB B `/opt/kanvasforge/`
-3. **Docker build:** Multi-stage (npm ci → tsc server → copy dist → node dist-server/index.js)
-4. **Force recreate:** `docker compose up -d --force-recreate` (avoid stale containers)
-
-### Hot Paths (Performance)
-- **Canvas render:** `srcdoc` iframe re-mount on every HTML change (intentional, ensures clean state)
-- **Element tree:** Recursive render, max depth ~10 (typical landing page)
-- **AI calls:** 5-30s latency (depends on 9Router provider)
-
-### Styling Conventions
-- **Glass morphism:** `backdrop-filter: blur(20px)`, `rgba(255,255,255,0.75)`, `border: 1px solid rgba(255,255,255,0.3)`
-- **Dark mode:** Tailwind `dark:` variant, CSS vars `--color-surface-50` → `--color-surface-100` (inverted)
-- **Animations:** `kf-fade-in` keyframe (translateY 8px, 250ms ease-out)
-- **Components:** `kf-panel`, `kf-btn-primary`, `kf-input` utility classes
-
-## Next Steps (For Antygravity)
-
-1. **Workspace redesign:** Total layout overhaul, glass sidebar, compact header, better canvas controls
-2. **Responsive mobile:** Dashboard cards stack 1-col, navbar hamburger menu
-3. **Export feature:** Zip download (HTML + assets)
-4. **Template library:** Pre-made designs (landing, dashboard, portfolio)
-5. **Performance:** Code-split Workspace, lazy load PrdWizard
-6. **Testing:** Playwright E2E (auth flow, project CRUD, canvas render)
-
-## Resources
-
-- **GitHub:** https://github.com/Arieumarella/UIUX-aigenerator
-- **9Router Docs:** (internal, ask user)
-- **Hono Docs:** https://hono.dev/
-- **TailwindCSS 4:** https://tailwindcss.com/docs
-- **React Router v7:** https://reactrouter.com/
+**Self-hosted AI UI/UX & Full-Stack Application Builder** — Desain antarmuka interaktif, kelola design tokens, dan bangun source code aplikasi full-stack multi-bahasa langsung dari browser, ringan untuk dijalankan di STB ARM64 (`mem_limit: 512m`).
 
 ---
 
-**Dibuat:** 2026-12-06  
-**Last Updated:** 2026-12-06  
-**Maintainer:** Arie Umarella  
-**AI Agent:** Hermes (Kiro) → handoff to Antygravity
+## Ringkasan Fitur Utama
+
+### 1. Mode Project Fleksibel (`uiux` & `fullstack`)
+Saat membuat project baru (atau mengubahnya nanti melalui **Pengaturan Project & PRD**), user dapat memilih:
+- **UI/UX Prototype (`uiux`)**: Fokus pada PRD Wizard, Design Tokens, multi-screen Kanvas HTML/Tailwind/React/Vue/Svelte, Element Tree, Chat Patching, Version Snapshots, Prototype ZIP export, dan Public Share Link + PIN.
+- **Full-Stack Application Builder (`fullstack`)**: Memilih stack secara terpisah dan spesifik di tiap layer tanpa terkunci paket bundel kaku:
+  - **Frontend / UI**: React 19 + Vite, Next.js App Router, Vue 3, SvelteKit, Angular, Astro, SolidJS, HTMX, Blade/Livewire, Inertia.js, atau Vanilla HTML + Tailwind/Bootstrap.
+  - **Backend / API**: Node/Hono, Express, Fastify, NestJS, Laravel, CodeIgniter 4/3, Go (Fiber/Gin), Rust (Axum), Python (FastAPI/Django), Spring Boot, .NET, Rails, Supabase Edge/RPC, dll.
+  - **Database & Auth**: PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis, Supabase, Prisma/Drizzle/Eloquent/GORM/SQLx + JWT/Session/OAuth/RBAC.
+
+### 2. Studio Aplikasi Full-Stack & Live Website Preview
+- **Analisis & Sinkronisasi Spec**: Ekstrak entitas database, REST endpoints, dan halaman dari desain Kanvas/PRD (`extract_app_spec`), lalu sinkronkan halaman spec langsung ke daftar screen Kanvas (`Sinkronkan ke Kanvas`).
+- **Pipeline 4 Tahap Modular (`db` → `api` → `client` → `infra`)**: Setiap tahap bisa dijalankan penuh atau dibangun ulang per tahap (`rebuild-step`) tanpa mengulang seluruh build.
+- **File Explorer + Editor Inline**: Tinjau, cari, edit langsung file hasil generate sebelum mengunduh arsip ZIP (`PUT /api/app/:projectId/files`).
+- **Live Website Preview (`Preview Website`)**: Render langsung tampilan frontend aplikasi apapun stack pilihannya di iframe `srcdoc` ber-sandbox (`sandbox="allow-scripts"`) lengkap dengan navigasi antar halaman, toggle Desktop/Tablet/Mobile, sumber `Otomatis / Kode Build / Desain Kanvas`, serta Dark/Light preview — tanpa perlu `npm install` atau build lokal di STB.
+
+### 3. Design Skills Engine (61 Built-in Skills + Stack-Aware Routing)
+- Setiap prompt AI otomatis disuntik dengan skill relevan berdasarkan `taskScopes` (`generate`, `patch`, `autofix`, `compile`, `spec`, `db`, `api`, `client`, `infra`) dan `contextTags` (`always` + tag stack seperti `stack:react`, `stack:laravel`, `stack:go`, `stack:rust`, `stack:postgres`, dll.).
+- Mencakup paket universal Anti-Slop, UI/UX Craft, Accessibility, Core Web Vitals, Architecture/Security, Frontend Design Taste (`61-design-taste-frontend`), serta panduan spesifik tiap framework frontend/backend/database.
+- Mendukung import file `.md` (`SKILL.md`) beserta frontmatter YAML dari upload/paste atau URL GitHub, toggle global di Settings, maupun toggle per project di drawer PRD & Skills.
+
+### 4. Keamanan & Optimasi STB (512MB RAM)
+- Autentikasi password dengan **`node:crypto` `scrypt`**, cookie HTTP-only ter-sign HMAC, serta invalidasi seluruh sesi aktif saat password diubah atau di-reset admin.
+- API key AI Router disimpan terenkripsi (`AES-256-GCM`) dan di-mask di UI.
+- Pin Share Link dilindungi rate limiter per IP + token.
+- Zero local build pada hasil aplikasi user (server hanya memvalidasi manifest/file dan membungkus ZIP).
+- Maintenance SQLite otomatis saat startup & manual di **Settings → Backup & Restore**: pembersihan AI job lama (`>30 hari`) dengan tetap menjaga build aplikasi terakhir tiap project, pembersihan sesi kedaluwarsa, hapus cache ZIP sementara, `wal_checkpoint(TRUNCATE)`, serta `VACUUM`.
+
+---
+
+## Arsitektur
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ Client (React 19 + Vite 7 + TailwindCSS v4 + TanStack Query v5)  │
+│ - ProjectsPage, WorkspacePage, ShareViewPage, SettingsPage       │
+│ - AppBuildModal (Stack & Spec | Build & File | Live Preview)     │
+└───────────────────────────────┬──────────────────────────────────┘
+                                │ HTTP REST + Session Cookie
+┌───────────────────────────────▼──────────────────────────────────┐
+│ Server (Hono + Node 20 + better-sqlite3 WAL + Drizzle ORM)       │
+│ - Auth (scrypt + RBAC admin/editor/viewer)                       │
+│ - Projects, Screens, Snapshots, Comments, Components, Assets     │
+│ - AI Job Runner (SSE stream + OpenAI-compatible 9Router client)  │
+│ - Full-Stack App Builder (4-step pipeline + spec normalizer)     │
+│ - Skills Engine (61 built-in skills + stack/fastMode routing)    │
+│ - Backup ZIP & SQLite STB Maintenance                            │
+└───────────────────────────────┬──────────────────────────────────┘
+                                │ OpenAI-compatible API
+┌───────────────────────────────▼──────────────────────────────────┐
+│ AI Router (9Router / OpenAI / Groq / Anthropic / Gemini adapter) │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Tech Stack
+
+- **Frontend**: React 19, TypeScript, Vite 7, TailwindCSS 4, TanStack Query v5, Zustand v5, React Router v7, Lucide React
+- **Backend**: Hono, `@hono/node-server`, TypeScript (`tsx`), Drizzle ORM, `better-sqlite3` (WAL mode), `node-html-parser`, `archiver`, `adm-zip`
+- **Deployment Target**: Docker / Node 20+ (ARM64 STB friendly, `mem_limit: 512m`)
+
+---
+
+## Pengembangan & Build
+
+```bash
+# Install dependensi
+npm install
+
+# Jalankan dev server (Hono backend + Vite frontend)
+npm run dev:server
+npm run dev:client
+
+# Typecheck & production build (client dist/ + server dist-server/)
+npm run build
+
+# Jalankan production server
+npm start
+```
+
+### Variabel Environment Utama
+
+| Variabel | Default | Keterangan |
+|----------|---------|------------|
+| `PORT` | `3000` | Port HTTP server |
+| `KF_DATA_DIR` | `/data` | Direktori data utama (`kanvasforge.db`, `uploads/`, `exports/`) |
+| `KF_DB_PATH` | `<KF_DATA_DIR>/kanvasforge.db` | Lokasi file SQLite |
+| `KF_UPLOADS_DIR` | `<KF_DATA_DIR>/uploads` | Penyimpanan aset project |
+| `KF_EXPORT_DIR` | `<KF_DATA_DIR>/exports` | Cache file ZIP export sementara |
+| `KF_DIST_DIR` | `<cwd>/dist` | Hasil build static frontend Vite |
+| `KF_SESSION_SECRET` / `SESSION_SECRET` | Auto-persisted random secret | Secret penandatangan cookie & enkripsi API key router |
+
+---
+
+## Ringkasan API Endpoints
+
+- **Auth (`/api/auth`)**: `GET /status`, `POST /register`, `POST /login`, `POST /logout`, `POST /change-password`
+- **Users (`/api/users`)**: `GET /`, `POST /` (admin), `PUT /:id/role`, `PUT /:id/reset-password`, `DELETE /:id`
+- **Projects & Screens (`/api/projects`)**: CRUD project (`projectType`, `platform`, `targetStack`, `appStackPreset`, `appConfigJson`), duplicate, DNA re-extract, export HTML/prototype ZIP, CRUD screen, snapshots, restore, comments, component library
+- **AI Jobs (`/api/ai`)**: `POST /start`, `GET /jobs/:id`, `GET /jobs/:id/stream` (SSE), `POST /jobs/:id/cancel`, `POST /export-zip`
+- **App Builder (`/api/app`)**: `GET /presets`, `GET /:projectId`, `GET /:projectId/files`, `PUT /:projectId/spec`, `POST /:projectId/build`, `POST /:projectId/rebuild-step`, `PUT /:projectId/files`, `POST /:projectId/sync-screens`, `POST /:projectId/cancel`
+- **Skills (`/api/skills`)**: `GET /`, `POST /`, `POST /import`, `PUT /:id`, `PUT /:id/toggle`, `DELETE /:id`
+- **Assets & Share**: `/api/assets/:projectId/...`, `/api/share/:projectId`, `/api/share/view/:token`
+- **Settings (`/api/settings`)**: `router` config/models/test, `pricing`, `usage`, `maintenance`, `maintenance/prune`, `mcp-token`
+- **MCP Server (`/mcp`)**: JSON-RPC 2.0 Streamable HTTP endpoint (plus CLI stdio via `server/mcp/stdio.ts`)
+- **Backup (`/api/backup`)**: `GET /export` (ZIP dump + assets), `POST /restore`
+
+---
+
+## Integrasi MCP Server (Hermes Agent)
+
+KanvasForge menyediakan **MCP Server lengkap (`kanvasforge-mcp`)** agar Hermes Agent dapat mengoperasikan seluruh alur aplikasi dari memilih mode (`uiux`/`fullstack`) dan stack per layer, kuesioner & PRD Wizard, mendesain screen Kanvas, hingga Full-Stack App Builder 4 tahap dan Share Link. Semua hasil langsung tersimpan di KanvasForge dan bisa dibuka di browser.
+
+1. Buka **Settings → Keamanan & MCP** (login Admin), lalu klik **Buat Token MCP** (atau atur env `KF_MCP_TOKEN`).
+2. Daftarkan server ke konfigurasi MCP Hermes Agent menggunakan salah satu transport berikut:
+
+**Opsi A · Remote HTTP MCP (direkomendasikan — berjalan langsung di server utama tanpa proses tambahan di STB):**
+```json
+{
+  "mcpServers": {
+    "kanvasforge": {
+      "url": "http://192.168.100.24:3000/mcp",
+      "headers": {
+        "Authorization": "Bearer kf_mcp_..."
+      }
+    }
+  }
+}
+```
+
+**Opsi B · Local Stdio MCP:**
+```json
+{
+  "mcpServers": {
+    "kanvasforge": {
+      "command": "node",
+      "args": ["dist-server/server/mcp/stdio.js"],
+      "env": {
+        "KF_URL": "http://127.0.0.1:3000",
+        "KF_MCP_TOKEN": "kf_mcp_..."
+      }
+    }
+  }
+}
+```
+
+Atur `KF_MCP_DIRECT=1` bila menjalankan stdio tanpa server HTTP terpisah. Tersedia juga MCP Prompts (`kanvasforge-uiux-workflow`, `kanvasforge-fullstack-workflow`) dan Resources (`kanvasforge://catalogs`, `kanvasforge://projects/...`).
+
+---
+
+## Verifikasi & Pengujian
+
+```bash
+# 1. Build TypeScript (client + server)
+npm run build
+
+# 2. Unit checks normalisasi AppSpec & conflict validator
+npm run check:appspec
+
+# 3. Unit checks routing 61 skills (universal + per-stack + fastMode)
+npm run check:skills
+
+# 4. Core safety & maintenance checks (dom/path/session/auth/prune)
+npm run check:core
+
+# 5. MCP Server handshake, auth, catalog & workflow checks
+npm run check:mcp
+
+# 6. Fullstack E2E smoke test (isolated temp DB & ports)
+npm run e2e:app
+```

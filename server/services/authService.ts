@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { db, nowMs } from '../db/index.js';
 import { users, sessions } from '../db/schema.js';
-import { eq, lt } from 'drizzle-orm';
+import { eq, lt, and, ne } from 'drizzle-orm';
 import { SESSION_TTL_MS } from '../../shared/constants.js';
 import type { UserRole } from '../../shared/types.js';
 
@@ -46,6 +46,14 @@ export function getSessionUser(token?: string) {
 
 export function destroySession(token: string) {
   db.delete(sessions).where(eq(sessions.id, token)).run();
+}
+
+export function invalidateUserSessions(userId: string, keepToken?: string) {
+  if (keepToken) {
+    db.delete(sessions).where(and(eq(sessions.userId, userId), ne(sessions.id, keepToken))).run();
+  } else {
+    db.delete(sessions).where(eq(sessions.userId, userId)).run();
+  }
 }
 
 export function userCount(): number {

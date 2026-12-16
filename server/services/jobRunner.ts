@@ -35,24 +35,24 @@ export async function runChatWithContinue(
 ): Promise<{ clean: string; result: ChatResult }> {
   let result = await chatWithFallback(cfg, opts);
 
-  const truncated = (t: string) => !/[>}\]`"']\s*$/.test(t.trimEnd());
+  const truncatedHtml = (t: string) => !/[>}\]`"']\s*$/.test(t.trimEnd());
   for (let pass = 0; pass < 2; pass++) {
-    const cut =
-      !opts.responseJson &&
-      (result.finishReason === 'length' || (!result.finishReason && truncated(result.content)));
+    const cut = opts.responseJson
+      ? result.finishReason === 'length'
+      : result.finishReason === 'length' || (!result.finishReason && truncatedHtml(result.content));
     if (!cut) break;
+    const followInstruction = opts.responseJson
+      ? 'LANJUTKAN JSON tepat dari karakter terakhir di atas agar menjadi JSON valid utuh. Jangan ulangi bagian sebelumnya, jangan buka blok kode, jangan tambah komentar.'
+      : 'LANJUTKAN HTML tepat dari karakter terakhir di atas. Jangan ulangi bagian sebelumnya, jangan buka blok kode, jangan tambah komentar pembuka.';
     const follow = await chatWithFallback(cfg, {
       messages: [
         ...opts.messages,
         { role: 'assistant', content: result.content },
-        {
-          role: 'user',
-          content:
-            'LANJUTKAN HTML tepat dari karakter terakhir di atas. Jangan ulangi bagian sebelumnya, jangan buka blok kode, jangan tambah komentar pembuka.',
-        },
+        { role: 'user', content: followInstruction },
       ],
       maxTokens: opts.maxTokens,
       model: opts.model,
+      responseJson: false,
       signal: opts.signal,
       onDelta: opts.onDelta,
     });

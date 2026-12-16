@@ -13,9 +13,9 @@ import { toast } from '../lib/toast';
 import { SKILL_CONTEXT_TAGS } from '../../../shared/constants';
 import type { UserRole } from '../../../shared/types';
 import {
-  ArrowLeft, Check, Loader2, Sun, Moon, Eye, EyeOff, Palette, Cpu, Sparkles, Shield,
+  ArrowLeft, Check, Copy, Loader2, Sun, Moon, Eye, EyeOff, Palette, Cpu, Sparkles, Shield,
   Plus, Trash2, ChevronDown, ChevronUp, Save, Activity, X, Database, Download, Upload,
-  Users, BarChart3, KeyRound, FileCode2,
+  Users, BarChart3, KeyRound, FileCode2, RefreshCw, Terminal,
 } from 'lucide-react';
 
 interface RouterConfig {
@@ -30,6 +30,25 @@ interface RouterConfig {
   maxTokens: number;
   temperature: number;
 }
+interface DbMaintenanceStats {
+  dbBytes: number;
+  walBytes: number;
+  exportZipCount: number;
+  exportBytes: number;
+  totalJobs: number;
+  prunableJobs: number;
+  expiredSessions: number;
+  projectsCount: number;
+  screensCount: number;
+  snapshotsCount: number;
+}
+
+function formatBytesShort(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 type SettingsTab = 'appearance' | 'router' | 'skills' | 'analytics' | 'users' | 'backup' | 'security';
 
 const EMPTY: RouterConfig = {
@@ -59,6 +78,12 @@ function skillCategoryStyle(category: string, isSystem: number): { label: string
   }
   if (category === 'backend') {
     return { label: 'Backend', cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/25' };
+  }
+  if (category === 'stack') {
+    return { label: 'Stack', cls: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/25' };
+  }
+  if (category === 'universal') {
+    return { label: 'Universal', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/25' };
   }
   if (!isSystem) {
     return { label: 'Custom', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25' };
@@ -141,6 +166,7 @@ export default function SettingsPage() {
   const [newMember, setNewMember] = useState({ username: '', password: '', role: 'editor' as UserRole });
   const [resetTarget, setResetTarget] = useState<{ id: string; username: string } | null>(null);
   const [resetPassword, setResetPassword] = useState('');
+  const [revealedMcpToken, setRevealedMcpToken] = useState('');
 
   useEffect(() => {
     api.get<AuthStatus>('/api/auth/status').then((s) => {
@@ -188,6 +214,71 @@ export default function SettingsPage() {
     queryFn: () => api.get<TeamUserRow[]>('/api/users'),
     enabled: isAdmin && section === 'users',
   });
+
+  const { data: dbStats, refetch: refetchDbStats } = useQuery({
+    queryKey: ['db-maintenance'],
+    queryFn: () => api.get<DbMaintenanceStats>('/api/settings/maintenance'),
+    enabled: isAdmin && section === 'backup',
+  });
+
+  const pruneDb = useMutation({
+    mutationFn: (opts: { keepDays: number; vacuum: boolean; clearAllExports: boolean }) =>
+      api.post<{
+        ok: boolean;
+        deletedJobs: number;
+        deletedSessions: number;
+        walCheckpointed: boolean;
+        vacuumed: boolean;
+      }>('/api/settings/maintenance/prune', opts),
+    onSuccess: (res) => {
+      refetchDbStats();
+      toast.success(
+        `Maintenance selesai: ${res.deletedJobs} job & ${res.deletedSessions} sesi dibersihkan` +
+          (res.vacuumed ? ' + VACUUM' : ''),
+      );
+    },
+    onError: (e: Error) => toast.error(e.message || 'Maintenance database gagal'),
+  });
+
+  const { data: mcpTokenInfo, refetch: refetchMcpToken } = useQuery({
+    queryKey: ['mcp-token'],
+    queryFn: () =>
+      api.get<{ hasToken: boolean; maskedToken: string; source: 'env' | 'db' | 'none' }>('/api/settings/mcp-token'),
+    enabled: isAdmin && section === 'security',
+  });
+
+  const rotateMcpTokenMut = useMutation({
+    mutationFn: () => api.post<{ ok: boolean; token: string }>('/api/settings/mcp-token'),
+    onSuccess: (res) => {
+      setRevealedMcpToken(res.token);
+      refetchMcpToken();
+      toast.success('Token MCP baru dibuat — siap digunakan di Hermes Agent');
+    },
+    onError: (e: Error) => toast.error(e.message || 'Gagal membuat token MCP'),
+  });
+
+  const revokeMcpTokenMut = useMutation({
+    mutationFn: () => api.del('/api/settings/mcp-token'),
+    onSuccess: () => {
+      setRevealedMcpToken('');
+      refetchMcpToken();
+      toast.success('Token MCP database dicabut');
+    },
+    onError: (e: Error) => toast.error(e.message || 'Gagal mencabut token MCP'),
+  });
+
+  const revealMcpToken = async () => {
+    try {
+      const res = await api.get<{ token?: string }>('/api/settings/mcp-token?reveal=1');
+      if (res.token) {
+        setRevealedMcpToken(res.token);
+        navigator.clipboard?.writeText(res.token);
+        toast.success('Token MCP disalin ke clipboard');
+      }
+    } catch (e) {
+      toast.error((e as Error).message || 'Gagal mengambil token');
+    }
+  };
 
   const saveRouter = async (withTest: boolean) => {
     setSaved(false);
@@ -729,9 +820,23 @@ export default function SettingsPage() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <h2 className="font-bold text-base">Design Skills Engine</h2>
                       {skills && (
-                        <span className="kf-badge bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[11px]">
-                          {skills.filter((sk) => sk.isEnabled === 1).length} aktif / {skills.length} skill
-                        </span>
+                        <>
+                          <span className="kf-badge bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[11px]">
+                            {skills.filter((sk) => sk.isEnabled === 1).length} aktif / {skills.length} skill
+                          </span>
+                          <span
+                            className="kf-badge bg-panel-subtle border border-line text-[11px] font-mono text-fg-muted"
+                            title="Estimasi token skill bertag 'always' yang selalu ikut di prompt (skill stack:* hanya disuntikkan saat relevan)"
+                          >
+                            ~
+                            {Math.round(
+                              skills
+                                .filter((sk) => sk.isEnabled === 1 && (!sk.contextTags?.length || sk.contextTags.includes('always')))
+                                .reduce((acc, sk) => acc + (sk.content?.length || 0), 0) / 4,
+                            ).toLocaleString('id-ID')}{' '}
+                            token always
+                          </span>
+                        </>
                       )}
                     </div>
                     <p className="text-xs text-fg-muted mt-0.5">
@@ -1518,55 +1623,267 @@ export default function SettingsPage() {
                     )}
                   </div>
                 </div>
+
+                <div className="kf-panel overflow-hidden">
+                  <div className="px-6 py-4 border-b border-line bg-panel-subtle/40 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-bold text-base">Maintenance Database (STB / Hemat RAM & Storage)</h2>
+                      <p className="text-xs text-fg-muted mt-0.5">
+                        Bersihkan riwayat AI job lama, cache ZIP export, dan rapikan SQLite WAL. Build aplikasi terakhir per project tetap dijaga.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="p-6 space-y-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="rounded-xl border border-line bg-panel-subtle/40 p-3">
+                        <p className="text-[11px] text-fg-subtle">Ukuran DB + WAL</p>
+                        <p className="text-sm font-bold font-mono text-fg mt-0.5">
+                          {dbStats ? `${formatBytesShort(dbStats.dbBytes)} + ${formatBytesShort(dbStats.walBytes)}` : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-line bg-panel-subtle/40 p-3">
+                        <p className="text-[11px] text-fg-subtle">Total AI Jobs</p>
+                        <p className="text-sm font-bold font-mono text-fg mt-0.5">
+                          {dbStats ? `${dbStats.totalJobs} (${dbStats.prunableJobs} >30h)` : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-line bg-panel-subtle/40 p-3">
+                        <p className="text-[11px] text-fg-subtle">Cache Export ZIP</p>
+                        <p className="text-sm font-bold font-mono text-fg mt-0.5">
+                          {dbStats ? `${dbStats.exportZipCount} file (${formatBytesShort(dbStats.exportBytes)})` : '—'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-line bg-panel-subtle/40 p-3">
+                        <p className="text-[11px] text-fg-subtle">Project / Screen</p>
+                        <p className="text-sm font-bold font-mono text-fg mt-0.5">
+                          {dbStats ? `${dbStats.projectsCount}p · ${dbStats.screensCount}s · ${dbStats.snapshotsCount}v` : '—'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        className="kf-btn-outline"
+                        disabled={pruneDb.isPending}
+                        onClick={() => pruneDb.mutate({ keepDays: 30, vacuum: false, clearAllExports: false })}
+                      >
+                        {pruneDb.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                        Bersihkan Job &gt;30 Hari + WAL
+                      </button>
+                      <button
+                        type="button"
+                        className="kf-btn-primary"
+                        disabled={pruneDb.isPending}
+                        onClick={() => {
+                          if (
+                            confirm(
+                              'Deep Clean akan menghapus semua riwayat job selesai/gagal lama, semua cache ZIP export sementara, dan menjalankan VACUUM SQLite. Build aplikasi terakhir setiap project tetap aman. Lanjutkan?',
+                            )
+                          ) {
+                            pruneDb.mutate({ keepDays: 0, vacuum: true, clearAllExports: true });
+                          }
+                        }}
+                      >
+                        {pruneDb.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Database className="w-4 h-4" />}
+                        Deep Clean + VACUUM
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
 
             {/* SECURITY */}
             {section === 'security' && (
-              <div className="kf-panel overflow-hidden kf-fade-in">
-                <div className="px-6 py-4 border-b border-line bg-panel-subtle/40">
-                  <h2 className="font-bold text-base">Ubah Password Akun</h2>
-                  <p className="text-xs text-fg-muted mt-0.5">Gunakan password minimal 8 karakter untuk menjaga keamanan akun.</p>
-                </div>
-                <div className="p-6 space-y-4 max-w-lg">
-                  {(
-                    [
-                      ['current', 'Password Saat Ini'],
-                      ['new', 'Password Baru'],
-                      ['confirm', 'Konfirmasi Password Baru'],
-                    ] as const
-                  ).map(([field, label]) => (
-                    <div key={field}>
-                      <label className="kf-label">{label}</label>
-                      <div className="relative">
-                        <input
-                          className="kf-input !pr-10"
-                          type={showPw[field] ? 'text' : 'password'}
-                          value={pwForm[field]}
-                          onChange={(e) => setPwForm((p) => ({ ...p, [field]: e.target.value }))}
-                        />
-                        <button
-                          type="button"
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-fg-subtle hover:text-fg cursor-pointer"
-                          onClick={() => setShowPw((s) => ({ ...s, [field]: !s[field] }))}
-                        >
-                          {showPw[field] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
+              <div className="space-y-6 kf-fade-in">
+                <div className="kf-panel overflow-hidden">
+                  <div className="px-6 py-4 border-b border-line bg-panel-subtle/40">
+                    <h2 className="font-bold text-base">Ubah Password Akun</h2>
+                    <p className="text-xs text-fg-muted mt-0.5">Gunakan password minimal 8 karakter untuk menjaga keamanan akun.</p>
+                  </div>
+                  <div className="p-6 space-y-4 max-w-lg">
+                    {(
+                      [
+                        ['current', 'Password Saat Ini'],
+                        ['new', 'Password Baru'],
+                        ['confirm', 'Konfirmasi Password Baru'],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <div key={field}>
+                        <label className="kf-label">{label}</label>
+                        <div className="relative">
+                          <input
+                            className="kf-input !pr-10"
+                            type={showPw[field] ? 'text' : 'password'}
+                            value={pwForm[field]}
+                            onChange={(e) => setPwForm((p) => ({ ...p, [field]: e.target.value }))}
+                          />
+                          <button
+                            type="button"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-fg-subtle hover:text-fg cursor-pointer"
+                            onClick={() => setShowPw((s) => ({ ...s, [field]: !s[field] }))}
+                          >
+                            {showPw[field] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
+                    ))}
+                  </div>
+                  <div className="px-6 py-4 border-t border-line bg-panel-subtle/40">
+                    <button
+                      type="button"
+                      className="kf-btn-primary"
+                      onClick={() => changePw.mutate()}
+                      disabled={!pwForm.current || !pwForm.new || !pwForm.confirm || changePw.isPending}
+                    >
+                      {changePw.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                      Ubah Password
+                    </button>
+                  </div>
+                </div>
+
+                {isAdmin && (
+                  <div className="kf-panel overflow-hidden">
+                    <div className="px-6 py-4 border-b border-line bg-panel-subtle/40 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-bold text-base flex items-center gap-2">
+                          <Terminal className="w-4 h-4 text-primary-500" />
+                          MCP Server (Integrasi Hermes Agent)
+                        </h2>
+                        <p className="text-xs text-fg-muted mt-0.5">
+                          Hubungkan Hermes Agent ke KanvasForge menggunakan alur Wizard, pemilihan stack per layer, Kanvas UI, dan App Builder yang identik.
+                        </p>
+                      </div>
+                      <span
+                        className={`kf-badge border text-[11px] ${
+                          mcpTokenInfo?.hasToken
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                        }`}
+                      >
+                        {mcpTokenInfo?.hasToken ? `Aktif (${mcpTokenInfo.source})` : 'Token belum dibuat'}
+                      </span>
                     </div>
-                  ))}
-                </div>
-                <div className="px-6 py-4 border-t border-line bg-panel-subtle/40">
-                  <button
-                    type="button"
-                    className="kf-btn-primary"
-                    onClick={() => changePw.mutate()}
-                    disabled={!pwForm.current || !pwForm.new || !pwForm.confirm || changePw.isPending}
-                  >
-                    {changePw.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
-                    Ubah Password
-                  </button>
-                </div>
+
+                    <div className="p-6 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel-subtle/40 px-4 py-3">
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-fg-subtle uppercase tracking-wider font-bold">MCP Token</p>
+                          <p className="text-xs font-mono text-fg mt-0.5 break-all">
+                            {revealedMcpToken || mcpTokenInfo?.maskedToken || 'Belum ada token — klik Buat Token MCP'}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {mcpTokenInfo?.hasToken && (
+                            <button type="button" className="kf-btn-outline !py-1.5 !px-3 !text-xs" onClick={revealMcpToken}>
+                              <Copy className="w-3.5 h-3.5" /> Salin Token
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="kf-btn-primary !py-1.5 !px-3 !text-xs"
+                            disabled={rotateMcpTokenMut.isPending}
+                            onClick={() => rotateMcpTokenMut.mutate()}
+                          >
+                            {rotateMcpTokenMut.isPending ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            )}
+                            {mcpTokenInfo?.hasToken ? 'Putar Token' : 'Buat Token MCP'}
+                          </button>
+                          {mcpTokenInfo?.source === 'db' && (
+                            <button
+                              type="button"
+                              className="kf-btn-ghost !py-1.5 !px-2.5 !text-xs text-red-500"
+                              disabled={revokeMcpTokenMut.isPending}
+                              onClick={() => revokeMcpTokenMut.mutate()}
+                            >
+                              Cabut
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000';
+                        const displayTok = revealedMcpToken || '<KF_MCP_TOKEN>';
+                        const httpCfg = JSON.stringify(
+                          {
+                            mcpServers: {
+                              kanvasforge: {
+                                url: `${origin}/mcp`,
+                                headers: {
+                                  Authorization: `Bearer ${displayTok}`,
+                                },
+                              },
+                            },
+                          },
+                          null,
+                          2,
+                        );
+                        const stdioCfg = JSON.stringify(
+                          {
+                            mcpServers: {
+                              kanvasforge: {
+                                command: 'node',
+                                args: ['dist-server/server/mcp/stdio.js'],
+                                env: {
+                                  KF_URL: origin,
+                                  KF_MCP_TOKEN: displayTok,
+                                },
+                              },
+                            },
+                          },
+                          null,
+                          2,
+                        );
+                        return (
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <div className="rounded-xl border border-line bg-panel-subtle/30 p-3.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-fg">Opsi A · Remote HTTP MCP (Direkomendasikan)</span>
+                                <button
+                                  type="button"
+                                  className="kf-btn-outline !py-1 !px-2 !text-[11px]"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(httpCfg);
+                                    toast.success('Config HTTP MCP disalin');
+                                  }}
+                                >
+                                  <Copy className="w-3 h-3" /> Salin
+                                </button>
+                              </div>
+                              <pre className="text-[11px] font-mono text-fg-muted bg-canvas rounded-lg p-3 overflow-x-auto border border-line">
+                                {httpCfg}
+                              </pre>
+                            </div>
+
+                            <div className="rounded-xl border border-line bg-panel-subtle/30 p-3.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-fg">Opsi B · Local Stdio MCP</span>
+                                <button
+                                  type="button"
+                                  className="kf-btn-outline !py-1 !px-2 !text-[11px]"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(stdioCfg);
+                                    toast.success('Config Stdio MCP disalin');
+                                  }}
+                                >
+                                  <Copy className="w-3 h-3" /> Salin
+                                </button>
+                              </div>
+                              <pre className="text-[11px] font-mono text-fg-muted bg-canvas rounded-lg p-3 overflow-x-auto border border-line">
+                                {stdioCfg}
+                              </pre>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -5,6 +5,9 @@ import {
   getPricingConfig,
   savePricingConfig,
   maskApiKey,
+  getMcpTokenInfo,
+  rotateMcpToken,
+  revokeMcpToken,
   type ModelPricingConfig,
 } from '../services/settingsService.js';
 import { fetchModels, chatWithFallback, RouterError } from '../services/routerClient.js';
@@ -13,6 +16,7 @@ import { db, sqlite } from '../db/index.js';
 import { projects } from '../db/schema.js';
 import type { RouterConfig } from '../../shared/types.js';
 import { JOB_MODEL_ROLES } from '../../shared/constants.js';
+import { getDbMaintenanceStats, pruneOldJobs } from '../services/bootstrap.js';
 
 export const settingsRoutes = new Hono();
 settingsRoutes.use('*', requireAuth);
@@ -153,4 +157,46 @@ settingsRoutes.get('/usage', (c) => {
   );
 
   return c.json({ byModel, byProject, totals, pricing });
+});
+
+settingsRoutes.get('/maintenance', requireRole('admin'), (c) => {
+  const keepDays = Number(c.req.query('keepDays') ?? 30);
+  return c.json(getDbMaintenanceStats(Number.isFinite(keepDays) ? keepDays : 30));
+});
+
+settingsRoutes.post('/maintenance/prune', requireRole('admin'), async (c) => {
+  const body = await c.req
+    .json<{ keepDays?: number; vacuum?: boolean; clearAllExports?: boolean }>()
+    .catch(() => ({}) as { keepDays?: number; vacuum?: boolean; clearAllExports?: boolean });
+  const keepDays = typeof body?.keepDays === 'number' ? body.keepDays : 30;
+  const result = pruneOldJobs(keepDays, {
+    vacuum: Boolean(body?.vacuum),
+    clearAllExports: Boolean(body?.clearAllExports),
+  });
+  return c.json({
+    ok: true,
+    ...result,
+    stats: getDbMaintenanceStats(30),
+  });
+});
+
+settingsRoutes.get('/mcp-token', requireRole('admin'), (c) => {
+  const reveal = c.req.query('reveal') === '1';
+  const info = getMcpTokenInfo();
+  return c.json({
+    hasToken: info.hasToken,
+    maskedToken: info.maskedToken,
+    source: info.source,
+    ...(reveal && info.rawToken ? { token: info.rawToken } : {}),
+  });
+});
+
+settingsRoutes.post('/mcp-token', requireRole('admin'), (c) => {
+  const token = rotateMcpToken();
+  return c.json({ ok: true, token });
+});
+
+settingsRoutes.delete('/mcp-token', requireRole('admin'), (c) => {
+  revokeMcpToken();
+  return c.json({ ok: true });
 });
