@@ -11,8 +11,10 @@ import { insertComponentHtml, replaceElementByUid, replaceSharedPart, sanitizeAi
 import { buildPrototypeZip } from '../services/prototypeBuilder.js';
 import { extractProjectDesignTokens } from '../services/designTokens.js';
 import { normalizeAppSpec } from '../services/appSpec.js';
+import { cancelRetheme, getRetheme, startRetheme } from '../services/rethemeRunner.js';
 import { isAppPresetId } from '../../shared/appPresets.js';
 import type { Platform, ProjectType, TargetStack } from '../../shared/types.js';
+import { isStr, isStrArray, jsonField, str } from '../lib/validate.js';
 
 export const projectsRoutes = new Hono();
 projectsRoutes.use('*', requireAuth);
@@ -53,52 +55,47 @@ projectsRoutes.get('/:id', (c) => {
 projectsRoutes.post('/', requireRole('admin', 'editor'), async (c) => {
   const body = await c.req
     .json<{
-      name?: string;
-      description?: string;
-      platform?: Platform;
-      targetStack?: TargetStack;
-      stylePreset?: string;
-      prdMarkdown?: string;
-      designTokensJson?: string;
-      projectType?: ProjectType;
-      appStackPreset?: string;
-      appConfigJson?: string;
+      name?: unknown;
+      description?: unknown;
+      platform?: unknown;
+      targetStack?: unknown;
+      stylePreset?: unknown;
+      prdMarkdown?: unknown;
+      designTokensJson?: unknown;
+      projectType?: unknown;
+      appStackPreset?: unknown;
+      appConfigJson?: unknown;
     }>()
     .catch(() => null);
-  const name = body?.name?.trim();
+  const name = str(body?.name);
   if (!name) return c.json({ error: 'Name required' }, 400);
-  if (!body?.platform || !VALID_PLATFORMS.includes(body.platform)) return c.json({ error: 'Invalid platform' }, 400);
-  if (!body?.targetStack || !VALID_STACKS.includes(body.targetStack)) return c.json({ error: 'Invalid targetStack' }, 400);
-  const projectType: ProjectType = body.projectType && VALID_PROJECT_TYPES.includes(body.projectType) ? body.projectType : 'uiux';
-  const appStackPreset = body.appStackPreset && isAppPresetId(body.appStackPreset) ? body.appStackPreset : 'react-hono-pg';
+  if (!isStr(body?.platform) || !VALID_PLATFORMS.includes(body.platform as Platform)) return c.json({ error: 'Invalid platform' }, 400);
+  if (!isStr(body?.targetStack) || !VALID_STACKS.includes(body.targetStack as TargetStack)) return c.json({ error: 'Invalid targetStack' }, 400);
+  const projectType: ProjectType =
+    isStr(body.projectType) && VALID_PROJECT_TYPES.includes(body.projectType as ProjectType) ? (body.projectType as ProjectType) : 'uiux';
+  const appStackPreset = isStr(body.appStackPreset) && isAppPresetId(body.appStackPreset) ? body.appStackPreset : 'react-hono-pg';
   let appConfigJson = '{}';
-  if (body.appConfigJson) {
-    try {
-      JSON.parse(body.appConfigJson);
-      appConfigJson = body.appConfigJson;
-    } catch {
-      return c.json({ error: 'Invalid appConfigJson' }, 400);
-    }
+  if (body.appConfigJson !== undefined && body.appConfigJson !== null && body.appConfigJson !== '') {
+    const parsed = jsonField(body.appConfigJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid appConfigJson' }, 400);
+    appConfigJson = parsed.value;
   }
   let tokens = '{}';
-  if (body.designTokensJson) {
-    try {
-      JSON.parse(body.designTokensJson);
-      tokens = body.designTokensJson;
-    } catch {
-      return c.json({ error: 'Invalid designTokensJson' }, 400);
-    }
+  if (body.designTokensJson !== undefined && body.designTokensJson !== null && body.designTokensJson !== '') {
+    const parsed = jsonField(body.designTokensJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid designTokensJson' }, 400);
+    tokens = parsed.value;
   }
   const id = crypto.randomUUID();
   db.insert(projects)
     .values({
       id,
       name,
-      description: body.description?.trim() || null,
-      platform: body.platform,
-      targetStack: body.targetStack,
-      stylePreset: body.stylePreset || 'clean-saas',
-      prdMarkdown: body.prdMarkdown || '',
+      description: str(body.description) || null,
+      platform: body.platform as Platform,
+      targetStack: body.targetStack as TargetStack,
+      stylePreset: isStr(body.stylePreset) && body.stylePreset ? body.stylePreset : 'clean-saas',
+      prdMarkdown: isStr(body.prdMarkdown) ? body.prdMarkdown : '',
       designTokensJson: tokens,
       projectType,
       appStackPreset,
@@ -116,78 +113,79 @@ projectsRoutes.put('/:id', requireRole('admin', 'editor'), async (c) => {
   if (!project) return c.json({ error: 'Not found' }, 404);
   const body = await c.req
     .json<{
-      name?: string;
-      description?: string;
-      platform?: Platform;
-      targetStack?: TargetStack;
-      stylePreset?: string;
-      prdMarkdown?: string;
-      sharedLayout?: string;
-      designTokensJson?: string;
-      sitemapJson?: string;
-      disabledSkillIdsJson?: string;
-      projectType?: ProjectType;
-      appStackPreset?: string;
-      appConfigJson?: string;
-      appSpecJson?: string;
+      name?: unknown;
+      description?: unknown;
+      platform?: unknown;
+      targetStack?: unknown;
+      stylePreset?: unknown;
+      prdMarkdown?: unknown;
+      sharedLayout?: unknown;
+      designTokensJson?: unknown;
+      sitemapJson?: unknown;
+      disabledSkillIdsJson?: unknown;
+      projectType?: unknown;
+      appStackPreset?: unknown;
+      appConfigJson?: unknown;
+      appSpecJson?: unknown;
     }>()
     .catch(() => null);
-  if (!body) return c.json({ error: 'Invalid body' }, 400);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
   const patch: Record<string, unknown> = { updatedAt: nowMs() };
-  if (body.name?.trim()) patch.name = body.name.trim();
-  if (body.description !== undefined) patch.description = body.description.trim() || null;
+  if (body.name !== undefined && str(body.name)) patch.name = str(body.name);
+  if (body.description !== undefined) {
+    if (body.description !== null && !isStr(body.description)) return c.json({ error: 'Invalid description' }, 400);
+    patch.description = str(body.description) || null;
+  }
   if (body.platform !== undefined) {
-    if (!VALID_PLATFORMS.includes(body.platform)) return c.json({ error: 'Invalid platform' }, 400);
+    if (!isStr(body.platform) || !VALID_PLATFORMS.includes(body.platform as Platform)) return c.json({ error: 'Invalid platform' }, 400);
     patch.platform = body.platform;
   }
   if (body.targetStack !== undefined) {
-    if (!VALID_STACKS.includes(body.targetStack)) return c.json({ error: 'Invalid targetStack' }, 400);
+    if (!isStr(body.targetStack) || !VALID_STACKS.includes(body.targetStack as TargetStack)) return c.json({ error: 'Invalid targetStack' }, 400);
     patch.targetStack = body.targetStack;
   }
-  if (body.stylePreset) patch.stylePreset = body.stylePreset;
-  if (body.prdMarkdown !== undefined) patch.prdMarkdown = body.prdMarkdown;
-  if (body.sharedLayout !== undefined) patch.sharedLayout = body.sharedLayout;
+  if (body.stylePreset !== undefined) {
+    if (!isStr(body.stylePreset)) return c.json({ error: 'Invalid stylePreset' }, 400);
+    if (body.stylePreset) patch.stylePreset = body.stylePreset;
+  }
+  if (body.prdMarkdown !== undefined) {
+    if (!isStr(body.prdMarkdown)) return c.json({ error: 'Invalid prdMarkdown' }, 400);
+    patch.prdMarkdown = body.prdMarkdown;
+  }
+  if (body.sharedLayout !== undefined) {
+    if (!isStr(body.sharedLayout)) return c.json({ error: 'Invalid sharedLayout' }, 400);
+    patch.sharedLayout = body.sharedLayout;
+  }
   if (body.designTokensJson !== undefined) {
-    try {
-      JSON.parse(body.designTokensJson);
-      patch.designTokensJson = body.designTokensJson;
-    } catch {
-      return c.json({ error: 'Invalid designTokensJson' }, 400);
-    }
+    const parsed = jsonField(body.designTokensJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid designTokensJson' }, 400);
+    patch.designTokensJson = parsed.value;
   }
   if (body.sitemapJson !== undefined) {
-    try {
-      JSON.parse(body.sitemapJson);
-      patch.sitemapJson = body.sitemapJson;
-    } catch {
-      return c.json({ error: 'Invalid sitemapJson' }, 400);
-    }
+    const parsed = jsonField(body.sitemapJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid sitemapJson' }, 400);
+    patch.sitemapJson = parsed.value;
   }
   if (body.disabledSkillIdsJson !== undefined) {
-    try {
-      JSON.parse(body.disabledSkillIdsJson);
-      patch.disabledSkillIdsJson = body.disabledSkillIdsJson;
-    } catch {
-      return c.json({ error: 'Invalid disabledSkillIdsJson' }, 400);
-    }
+    const parsed = jsonField(body.disabledSkillIdsJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid disabledSkillIdsJson' }, 400);
+    patch.disabledSkillIdsJson = parsed.value;
   }
   if (body.projectType !== undefined) {
-    if (!VALID_PROJECT_TYPES.includes(body.projectType)) return c.json({ error: 'Invalid projectType' }, 400);
+    if (!isStr(body.projectType) || !VALID_PROJECT_TYPES.includes(body.projectType as ProjectType)) return c.json({ error: 'Invalid projectType' }, 400);
     patch.projectType = body.projectType;
   }
   if (body.appStackPreset !== undefined) {
-    if (!isAppPresetId(body.appStackPreset)) return c.json({ error: 'Invalid appStackPreset' }, 400);
+    if (!isStr(body.appStackPreset) || !isAppPresetId(body.appStackPreset)) return c.json({ error: 'Invalid appStackPreset' }, 400);
     patch.appStackPreset = body.appStackPreset;
   }
   if (body.appConfigJson !== undefined) {
-    try {
-      JSON.parse(body.appConfigJson);
-      patch.appConfigJson = body.appConfigJson;
-    } catch {
-      return c.json({ error: 'Invalid appConfigJson' }, 400);
-    }
+    const parsed = jsonField(body.appConfigJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid appConfigJson' }, 400);
+    patch.appConfigJson = parsed.value;
   }
   if (body.appSpecJson !== undefined) {
+    if (!isStr(body.appSpecJson)) return c.json({ error: 'Invalid appSpecJson' }, 400);
     if (!body.appSpecJson.trim()) {
       patch.appSpecJson = '';
     } else {
@@ -327,6 +325,11 @@ function listScreens(projectId: string) {
   return db.select().from(screens).where(eq(screens.projectId, projectId)).orderBy(asc(screens.orderIndex)).all();
 }
 
+function nextScreenOrder(projectId: string): number {
+  const rows = db.select({ orderIndex: screens.orderIndex }).from(screens).where(eq(screens.projectId, projectId)).all();
+  return rows.reduce((max, r) => Math.max(max, r.orderIndex ?? -1), -1) + 1;
+}
+
 projectsRoutes.get('/:id/screens', (c) => {
   return c.json(listScreens(c.req.param('id')));
 });
@@ -336,10 +339,11 @@ projectsRoutes.post('/:id/screens', requireRole('admin', 'editor'), async (c) =>
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
   const body = await c.req
-    .json<{ slug?: string; title?: string; description?: string; htmlContent?: string }>()
+    .json<{ slug?: unknown; title?: unknown; description?: unknown; htmlContent?: unknown }>()
     .catch(() => null);
-  const slug = body?.slug?.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-') || `screen-${Date.now()}`;
-  const title = body?.title?.trim() || slug;
+  if (body !== null && (typeof body !== 'object' || Array.isArray(body))) return c.json({ error: 'Invalid body' }, 400);
+  const slug = str(body?.slug).toLowerCase().replace(/[^a-z0-9-]/g, '-') || `screen-${Date.now()}`;
+  const title = str(body?.title) || slug;
   if (!slug) return c.json({ error: 'Slug required' }, 400);
   const existing = db
     .select()
@@ -347,17 +351,17 @@ projectsRoutes.post('/:id/screens', requireRole('admin', 'editor'), async (c) =>
     .where(and(eq(screens.projectId, projectId), eq(screens.slug, slug)))
     .get();
   if (existing) return c.json({ error: 'Slug already exists' }, 409);
-  const count = listScreens(projectId).length;
   const id = crypto.randomUUID();
-  const safeHtml = body?.htmlContent ? sanitizeAiHtml(body.htmlContent) : '';
+  const safeHtml = isStr(body?.htmlContent) && body.htmlContent ? sanitizeAiHtml(body.htmlContent) : '';
+  const orderIndex = nextScreenOrder(projectId);
   db.insert(screens)
     .values({
       id,
       projectId,
       slug,
       title,
-      description: body?.description || null,
-      orderIndex: count,
+      description: str(body?.description) || null,
+      orderIndex,
       htmlContent: safeHtml,
       createdAt: nowMs(),
       updatedAt: nowMs(),
@@ -372,18 +376,27 @@ projectsRoutes.put('/:id/screens/reorder', requireRole('admin', 'editor'), async
   const projectId = c.req.param('id')!;
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{ screenIds?: string[] }>().catch(() => null);
-  if (!Array.isArray(body?.screenIds)) return c.json({ error: 'screenIds required' }, 400);
+  const body = await c.req.json<{ screenIds?: unknown }>().catch(() => null);
+  if (!isStrArray(body?.screenIds)) return c.json({ error: 'screenIds required' }, 400);
+  const ids = body.screenIds;
+  const existingIds = listScreens(projectId).map((s) => s.id);
+  if (
+    ids.length !== existingIds.length ||
+    new Set(ids).size !== ids.length ||
+    existingIds.some((id) => !ids.includes(id))
+  ) {
+    return c.json({ error: 'screenIds harus berisi semua screen project tepat satu kali' }, 400);
+  }
 
-  const tx = sqlite.transaction((ids: string[]) => {
-    ids.forEach((sid, idx) => {
+  const tx = sqlite.transaction((list: string[]) => {
+    list.forEach((sid, idx) => {
       db.update(screens)
         .set({ orderIndex: idx, updatedAt: nowMs() })
         .where(and(eq(screens.id, sid), eq(screens.projectId, projectId)))
         .run();
     });
   });
-  tx(body.screenIds);
+  tx(ids);
   return c.json({ ok: true });
 });
 
@@ -400,45 +413,43 @@ projectsRoutes.put('/:id/screens/:screenId', requireRole('admin', 'editor'), asy
   if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
   const body = await c.req
     .json<{
-      title?: string;
-      description?: string;
-      htmlContent?: string;
-      statesJson?: string;
-      lintReportJson?: string;
-      snapshotLabel?: string;
+      title?: unknown;
+      description?: unknown;
+      htmlContent?: unknown;
+      statesJson?: unknown;
+      lintReportJson?: unknown;
+      snapshotLabel?: unknown;
     }>()
     .catch(() => null);
-  if (!body) return c.json({ error: 'Invalid body' }, 400);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
   const patch: Record<string, unknown> = { updatedAt: nowMs() };
-  if (body.title?.trim()) patch.title = body.title.trim();
-  if (body.description !== undefined) patch.description = body.description;
+  if (str(body.title)) patch.title = str(body.title);
+  if (body.description !== undefined) {
+    if (body.description !== null && !isStr(body.description)) return c.json({ error: 'Invalid description' }, 400);
+    patch.description = isStr(body.description) ? body.description : null;
+  }
   if (body.lintReportJson !== undefined) {
-    try {
-      JSON.parse(body.lintReportJson);
-      patch.lintReportJson = body.lintReportJson;
-    } catch {
-      return c.json({ error: 'Invalid lintReportJson' }, 400);
-    }
+    const parsed = jsonField(body.lintReportJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid lintReportJson' }, 400);
+    patch.lintReportJson = parsed.value;
   }
   if (body.statesJson !== undefined) {
-    try {
-      JSON.parse(body.statesJson);
-      patch.statesJson = body.statesJson;
-    } catch {
-      return c.json({ error: 'Invalid statesJson' }, 400);
-    }
+    const parsed = jsonField(body.statesJson);
+    if (!parsed.ok) return c.json({ error: 'Invalid statesJson' }, 400);
+    patch.statesJson = parsed.value;
   }
   if (body.htmlContent !== undefined) {
+    if (!isStr(body.htmlContent)) return c.json({ error: 'Invalid htmlContent' }, 400);
     const safeHtml = sanitizeAiHtml(body.htmlContent);
     if (safeHtml !== screen.htmlContent) {
       patch.htmlContent = safeHtml;
-      if (screen.htmlContent && body.snapshotLabel) {
+      if (screen.htmlContent && str(body.snapshotLabel)) {
         db.insert(screenSnapshots)
           .values({
             id: crypto.randomUUID(),
             screenId,
             versionNumber: nextSnapshotVersion(screenId),
-            label: body.snapshotLabel,
+            label: str(body.snapshotLabel),
             htmlContent: screen.htmlContent,
             statesJson: screen.statesJson,
             createdAt: nowMs(),
@@ -476,7 +487,7 @@ projectsRoutes.post('/:id/screens/:screenId/duplicate', requireRole('admin', 'ed
       slug,
       title: `${screen.title} (Copy)`,
       description: screen.description,
-      orderIndex: existing.length,
+      orderIndex: nextScreenOrder(projectId),
       htmlContent: screen.htmlContent,
       statesJson: screen.statesJson,
       lintReportJson: screen.lintReportJson,
@@ -529,35 +540,41 @@ projectsRoutes.post('/:id/comments', async (c) => {
   const projectId = c.req.param('id');
   const body = await c.req
     .json<{
-      screenId?: string;
-      targetUid?: string;
-      elementTag?: string;
-      elementSnippet?: string;
-      pinXPct?: number;
-      pinYPct?: number;
-      authorName?: string;
-      instruction?: string;
-      applyGlobally?: boolean;
+      screenId?: unknown;
+      targetUid?: unknown;
+      elementTag?: unknown;
+      elementSnippet?: unknown;
+      pinXPct?: unknown;
+      pinYPct?: unknown;
+      authorName?: unknown;
+      instruction?: unknown;
+      applyGlobally?: unknown;
     }>()
     .catch(() => null);
-  if (!body?.screenId) return c.json({ error: 'screenId required' }, 400);
-  const screen = db.select().from(screens).where(eq(screens.id, body.screenId)).get();
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  const screenId = isStr(body.screenId) ? body.screenId : '';
+  if (!screenId) return c.json({ error: 'screenId required' }, 400);
+  const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
   if (!screen || screen.projectId !== projectId) return c.json({ error: 'Invalid screenId' }, 400);
-  if (!body?.targetUid || !body.instruction?.trim()) return c.json({ error: 'targetUid & instruction required' }, 400);
-  if (typeof body.pinXPct !== 'number' || typeof body.pinYPct !== 'number') return c.json({ error: 'pin coordinates required' }, 400);
+  const targetUid = isStr(body.targetUid) ? body.targetUid : '';
+  const instruction = isStr(body.instruction) ? body.instruction.trim() : '';
+  if (!targetUid || !instruction) return c.json({ error: 'targetUid & instruction required' }, 400);
+  if (typeof body.pinXPct !== 'number' || typeof body.pinYPct !== 'number' || !Number.isFinite(body.pinXPct) || !Number.isFinite(body.pinYPct)) {
+    return c.json({ error: 'pin coordinates required' }, 400);
+  }
   const id = crypto.randomUUID();
   db.insert(comments)
     .values({
       id,
       projectId,
       screenId: screen.id,
-      targetUid: body.targetUid,
-      elementTag: body.elementTag || null,
-      elementSnippet: (body.elementSnippet || '').slice(0, 500),
+      targetUid,
+      elementTag: isStr(body.elementTag) && body.elementTag ? body.elementTag.slice(0, 40) : null,
+      elementSnippet: (isStr(body.elementSnippet) ? body.elementSnippet : '').slice(0, 500),
       pinXPct: Math.max(0, Math.min(100, body.pinXPct)),
       pinYPct: Math.max(0, Math.min(100, body.pinYPct)),
-      authorName: (body.authorName || c.get('user')?.username || 'Admin').slice(0, 60),
-      instruction: body.instruction.trim().slice(0, 2000),
+      authorName: ((isStr(body.authorName) && body.authorName) || c.get('user')?.username || 'Admin').slice(0, 60),
+      instruction: instruction.slice(0, 2000),
       applyGlobally: body.applyGlobally ? 1 : 0,
       status: 'open',
       createdAt: nowMs(),
@@ -572,19 +589,22 @@ projectsRoutes.post('/:id/screens/:screenId/patch-element', requireRole('admin',
   const screenId = c.req.param('screenId')!;
   const screen = db.select().from(screens).where(eq(screens.id, screenId)).get();
   if (!screen || screen.projectId !== projectId) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{ targetUid?: string; newHtml?: string; applyGlobally?: boolean }>().catch(() => null);
-  if (!body?.targetUid || !body.newHtml) return c.json({ error: 'targetUid & newHtml required' }, 400);
+  const body = await c.req.json<{ targetUid?: unknown; newHtml?: unknown; applyGlobally?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  const targetUid = isStr(body.targetUid) ? body.targetUid.trim() : '';
+  const newHtml = isStr(body.newHtml) ? body.newHtml : '';
+  if (!targetUid || !newHtml) return c.json({ error: 'targetUid & newHtml required' }, 400);
 
-  const safeElementHtml = sanitizeAiHtml(body.newHtml);
-  const patched = replaceElementByUid(screen.htmlContent, body.targetUid, safeElementHtml);
-  if (!patched.found) return c.json({ error: `Element data-uid="${body.targetUid}" not found` }, 404);
+  const safeElementHtml = sanitizeAiHtml(newHtml);
+  const patched = replaceElementByUid(screen.htmlContent, targetUid, safeElementHtml);
+  if (!patched.found) return c.json({ error: `Element data-uid="${targetUid}" not found` }, 404);
 
   db.insert(screenSnapshots)
     .values({
       id: crypto.randomUUID(),
       screenId,
       versionNumber: nextSnapshotVersion(screenId),
-      label: `direct edit: ${body.targetUid}`,
+      label: `direct edit: ${targetUid}`,
       htmlContent: screen.htmlContent,
       statesJson: screen.statesJson,
       createdAt: nowMs(),
@@ -618,6 +638,43 @@ projectsRoutes.post('/:id/screens/:screenId/patch-element', requireRole('admin',
 });
 
 // Insert reusable component snippet into a screen (0 token)
+projectsRoutes.post('/:id/retheme', requireRole('admin', 'editor'), async (c) => {
+  const projectId = c.req.param('id')!;
+  const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+  if (!project) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<{ tokens?: unknown; instruction?: unknown }>().catch(() => null);
+  if (body !== null && (typeof body !== 'object' || Array.isArray(body))) {
+    return c.json({ error: 'Invalid body' }, 400);
+  }
+  if (body?.tokens !== undefined) {
+    if (typeof body.tokens !== 'object' || body.tokens === null || Array.isArray(body.tokens)) {
+      return c.json({ error: 'tokens harus object' }, 400);
+    }
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(body.tokens as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.startsWith('--') && typeof v === 'string') clean[k] = v.slice(0, 200);
+    }
+    db.update(projects)
+      .set({ designTokensJson: JSON.stringify(clean), updatedAt: nowMs() })
+      .where(eq(projects.id, projectId))
+      .run();
+  }
+  try {
+    const state = startRetheme(projectId, isStr(body?.instruction) ? body.instruction.slice(0, 1000) : undefined);
+    return c.json({ ok: true, state });
+  } catch (err) {
+    return c.json({ error: String((err as Error)?.message || err) }, 400);
+  }
+});
+
+projectsRoutes.get('/:id/retheme', (c) => {
+  return c.json(getRetheme(c.req.param('id')!) || { status: 'idle' });
+});
+
+projectsRoutes.post('/:id/retheme/cancel', requireRole('admin', 'editor'), (c) => {
+  return c.json({ ok: cancelRetheme(c.req.param('id')!) });
+});
+
 projectsRoutes.post('/:id/screens/:screenId/insert-component', requireRole('admin', 'editor'), async (c) => {
   const projectId = c.req.param('id')!;
   const screenId = c.req.param('screenId')!;
@@ -626,26 +683,30 @@ projectsRoutes.post('/:id/screens/:screenId/insert-component', requireRole('admi
 
   const body = await c.req
     .json<{
-      componentId?: string;
-      htmlContent?: string;
-      position?: 'append' | 'prepend' | 'after_uid';
-      targetUid?: string;
-      label?: string;
+      componentId?: unknown;
+      htmlContent?: unknown;
+      position?: unknown;
+      targetUid?: unknown;
+      label?: unknown;
     }>()
     .catch(() => null);
 
-  let snippet = body?.htmlContent?.trim() || '';
-  let compName = body?.label || 'component';
-  if (body?.componentId) {
-    const comp = db.select().from(components).where(eq(components.id, body.componentId)).get();
+  let snippet = str(body?.htmlContent);
+  let compName = str(body?.label) || 'component';
+  const componentId = isStr(body?.componentId) ? body.componentId : '';
+  if (componentId) {
+    const comp = db.select().from(components).where(eq(components.id, componentId)).get();
     if (!comp) return c.json({ error: 'Komponen tidak ditemukan' }, 404);
     snippet = comp.htmlContent;
     compName = comp.name;
   }
   if (!snippet) return c.json({ error: 'componentId atau htmlContent wajib diisi' }, 400);
 
+  const position: 'append' | 'prepend' | 'after_uid' =
+    body?.position === 'prepend' || body?.position === 'after_uid' ? body.position : 'append';
+  const targetUid = isStr(body?.targetUid) ? body.targetUid : undefined;
   const safeSnippet = sanitizeAiHtml(snippet);
-  const nextHtml = sanitizeAiHtml(insertComponentHtml(screen.htmlContent, safeSnippet, body?.position || 'append', body?.targetUid));
+  const nextHtml = sanitizeAiHtml(insertComponentHtml(screen.htmlContent, safeSnippet, position, targetUid));
 
   if (screen.htmlContent) {
     db.insert(screenSnapshots)
@@ -679,7 +740,9 @@ projectsRoutes.post('/:id/dna/reextract', requireRole('admin', 'editor'), (c) =>
 
 // ---- Snapshots & restore ----
 projectsRoutes.get('/:id/screens/:screenId/snapshots', (c) => {
-  const rows = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, c.req.param('screenId'))).all();
+  const screen = db.select().from(screens).where(eq(screens.id, c.req.param('screenId'))).get();
+  if (!screen || screen.projectId !== c.req.param('id')) return c.json({ error: 'Not found' }, 404);
+  const rows = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screen.id)).all();
   return c.json(rows.reverse());
 });
 

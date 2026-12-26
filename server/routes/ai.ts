@@ -35,6 +35,7 @@ import {
   VISION_TO_UI_PROMPT,
 } from '../services/aiPrompts.js';
 import type { JobType, PatchOp, CompiledFile, ScreenPlanItem } from '../../shared/types.js';
+import { isStr } from '../lib/validate.js';
 
 export const aiRoutes = new Hono();
 aiRoutes.use('*', requireAuth);
@@ -44,6 +45,26 @@ const UPLOADS_DIR = process.env.KF_UPLOADS_DIR || '/data/uploads';
 
 function requireProject(id: string) {
   return db.select().from(projects).where(eq(projects.id, id)).get();
+}
+
+function parseSitemap(raw: string | null | undefined): ScreenPlanItem[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ScreenPlanItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseJsonArray(raw: string | null | undefined): unknown[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 interface RawPlannedScreen {
@@ -120,7 +141,13 @@ aiRoutes.post('/start', async (c) => {
       input?: Record<string, any>;
     }>()
     .catch(() => null);
-  if (!body?.jobType) return c.json({ error: 'jobType required' }, 400);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  if (!isStr(body.jobType)) return c.json({ error: 'jobType required' }, 400);
+  if (body.projectId !== undefined && body.projectId !== null && !isStr(body.projectId)) return c.json({ error: 'Invalid projectId' }, 400);
+  if (body.screenId !== undefined && body.screenId !== null && !isStr(body.screenId)) return c.json({ error: 'Invalid screenId' }, 400);
+  if (body.input !== undefined && body.input !== null && (typeof body.input !== 'object' || Array.isArray(body.input))) {
+    return c.json({ error: 'Invalid input' }, 400);
+  }
   const jobType = body.jobType as JobType;
   const cfg = getRouterConfig();
   const model = pickModelForJob(jobType, cfg);
@@ -129,14 +156,14 @@ aiRoutes.post('/start', async (c) => {
   }
   const projectId = body.projectId || undefined;
   const screenId = body.screenId || undefined;
-  const input = body.input || {};
+  const input = (body.input || {}) as Record<string, any>;
   const fastMode = Boolean(input.fastMode);
 
   let screenHint: { slug?: string; title?: string; description?: string; instruction?: string } | undefined;
   if (jobType === 'generate_screen' && projectId) {
     const project = requireProject(projectId);
-    const plan = input.plan as ScreenPlanItem[] | undefined;
-    const siblings = project ? (JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[]) : [];
+    const plan = Array.isArray(input.plan) ? (input.plan as ScreenPlanItem[]) : undefined;
+    const siblings = parseSitemap(project?.sitemapJson);
     const item = (plan || siblings).find((p) => p.slug === input.slug);
     screenHint = {
       slug: item?.slug || String(input.slug || ''),
@@ -232,9 +259,9 @@ aiRoutes.post('/start', async (c) => {
     case 'generate_screen': {
       const project = projectId ? requireProject(projectId) : null;
       if (!project) return c.json({ error: 'projectId required' }, 400);
-      const plan = input.plan as ScreenPlanItem[] | undefined;
-      const siblings = JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[];
-      const item = (plan || siblings).find((p) => p.slug === input.slug);
+      const plan = Array.isArray(input.plan) ? (input.plan as ScreenPlanItem[]) : undefined;
+      const siblings = parseSitemap(project.sitemapJson);
+      const item = (plan || siblings).find((p) => p?.slug === input.slug);
       if (!item) return c.json({ error: 'Unknown screen slug' }, 400);
       messages = [
         {
@@ -310,7 +337,8 @@ aiRoutes.post('/start', async (c) => {
     case 'autofix': {
       const screen = screenId ? db.select().from(screens).where(eq(screens.id, screenId)).get() : null;
       if (!screen) return c.json({ error: 'screenId required' }, 400);
-      const issues = input.issues || JSON.parse(screen.lintReportJson || '[]');
+      const rawIssues = Array.isArray(input.issues) ? input.issues : parseJsonArray(screen.lintReportJson);
+      const issues = rawIssues;
       if (!issues.length) return c.json({ error: 'No lint issues recorded' }, 400);
       messages = [{ role: 'user', content: AUTOFIX_PROMPT(screen.title, screen.htmlContent, issues) }];
       break;
@@ -328,7 +356,7 @@ aiRoutes.post('/start', async (c) => {
         .orderBy(asc(screenMessages.createdAt))
         .all()
         .slice(-6);
-      const sitemap = JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[];
+      const sitemap = parseSitemap(project.sitemapJson);
       const existingRows = db
         .select()
         .from(screens)
@@ -397,7 +425,7 @@ aiRoutes.post('/start', async (c) => {
         return c.json({ error: 'imageDataUrl or assetId required for vision_to_ui' }, 400);
       }
 
-      const sitemap = JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[];
+      const sitemap = parseSitemap(project.sitemapJson);
       const title = String(input.title || 'Vision Screen').trim() || 'Vision Screen';
       const slug =
         String(input.slug || title)
@@ -487,11 +515,15 @@ aiRoutes.post('/start', async (c) => {
 
 // POST /api/ai/apply-patches — safely apply completed apply_comments/autofix patches + optional global sync
 aiRoutes.post('/apply-patches', async (c) => {
-  const body = await c.req.json<{ screenId?: string; jobId?: string; snapshot?: boolean }>().catch(() => null);
-  const screen = body?.screenId ? db.select().from(screens).where(eq(screens.id, body.screenId)).get() : null;
+  const body = await c.req.json<{ screenId?: unknown; jobId?: unknown; snapshot?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  const screen = isStr(body.screenId) && body.screenId ? db.select().from(screens).where(eq(screens.id, body.screenId)).get() : null;
   if (!screen) return c.json({ error: 'screenId required' }, 404);
-  const job = body?.jobId ? getJob(body.jobId) : null;
+  const job = isStr(body.jobId) && body.jobId ? getJob(body.jobId) : null;
   if (!job || job.status !== 'completed' || !job.resultJson) return c.json({ error: 'Job not completed' }, 400);
+  if ((job.screenId && job.screenId !== screen.id) || (job.projectId && job.projectId !== screen.projectId)) {
+    return c.json({ error: 'Job ini milik screen/project lain' }, 400);
+  }
 
   let result: { patches?: PatchOp[] };
   try {
@@ -500,14 +532,15 @@ aiRoutes.post('/apply-patches', async (c) => {
     return c.json({ error: 'Invalid AI JSON output' }, 500);
   }
 
-  const ops = result.patches || [];
+  const ops = Array.isArray(result.patches) ? result.patches : [];
   let html = screen.htmlContent;
   const applied: string[] = [];
   const skipped: string[] = [];
   const appliedDetails: { uid: string; html: string; sharedPart: string | null }[] = [];
 
   for (const op of ops) {
-    if (op.action !== 'replace_outer_html' || !op.target_uid) continue;
+    if (!op || typeof op !== 'object' || op.action !== 'replace_outer_html' || !op.target_uid) continue;
+    if (typeof op.html !== 'string') continue;
     const safeOpHtml = sanitizeAiHtml(op.html);
     const res = replaceElementByUid(html, op.target_uid, safeOpHtml);
     if (res.found) {
@@ -596,15 +629,19 @@ aiRoutes.post('/apply-patches', async (c) => {
 // POST /api/ai/apply-chat — apply completed chat_edit job, create any requested new screens & record messages
 aiRoutes.post('/apply-chat', async (c) => {
   const body = await c.req
-    .json<{ projectId?: string; screenId?: string; jobId?: string; userPrompt?: string; fastMode?: boolean }>()
+    .json<{ projectId?: unknown; screenId?: unknown; jobId?: unknown; userPrompt?: unknown; fastMode?: unknown }>()
     .catch(() => null);
-  const screen = body?.screenId ? db.select().from(screens).where(eq(screens.id, body.screenId)).get() : null;
-  if (!screen || (body?.projectId && screen.projectId !== body.projectId)) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  const screen = isStr(body.screenId) && body.screenId ? db.select().from(screens).where(eq(screens.id, body.screenId)).get() : null;
+  if (!screen || (isStr(body.projectId) && body.projectId && screen.projectId !== body.projectId)) {
     return c.json({ error: 'screenId required' }, 404);
   }
-  const job = body?.jobId ? getJob(body.jobId) : null;
+  const job = isStr(body.jobId) && body.jobId ? getJob(body.jobId) : null;
   if (!job || job.status !== 'completed' || !job.resultJson) {
     return c.json({ error: 'Job not completed' }, 400);
+  }
+  if ((job.screenId && job.screenId !== screen.id) || (job.projectId && job.projectId !== screen.projectId)) {
+    return c.json({ error: 'Job ini milik screen/project lain' }, 400);
   }
 
   let parsed: {
@@ -627,7 +664,8 @@ aiRoutes.post('/apply-chat', async (c) => {
 
   if (Array.isArray(parsed.patches) && parsed.patches.length) {
     for (const op of parsed.patches) {
-      if (op.action !== 'replace_outer_html' || !op.target_uid) continue;
+      if (!op || typeof op !== 'object' || op.action !== 'replace_outer_html' || !op.target_uid) continue;
+      if (typeof op.html !== 'string') continue;
       const safeOpHtml = sanitizeAiHtml(op.html);
       const res = replaceElementByUid(html, op.target_uid, safeOpHtml);
       if (res.found) {
@@ -638,7 +676,7 @@ aiRoutes.post('/apply-chat', async (c) => {
         skipped.push(op.target_uid);
       }
     }
-  } else if (parsed.mode !== 'add_screens' && parsed.html?.trim()) {
+  } else if (parsed.mode !== 'add_screens' && typeof parsed.html === 'string' && parsed.html.trim()) {
     html = sanitizeAiHtml(parsed.html.trim());
     changed = true;
   }
@@ -695,7 +733,7 @@ aiRoutes.post('/apply-chat', async (c) => {
 
       const finalTitle = rawTitle || uniqueSlug;
       const finalDesc = String(rawEntry?.description || '').trim();
-      const safeNewHtml = rawEntry?.html?.trim() ? sanitizeAiHtml(rawEntry.html.trim()) : '';
+      const safeNewHtml = typeof rawEntry?.html === 'string' && rawEntry.html.trim() ? sanitizeAiHtml(rawEntry.html.trim()) : '';
       const newId = crypto.randomUUID();
 
       db.insert(screens)
@@ -763,7 +801,7 @@ aiRoutes.post('/apply-chat', async (c) => {
   }
 
   const ts = nowMs();
-  if (body?.userPrompt?.trim()) {
+  if (typeof body.userPrompt === 'string' && body.userPrompt.trim()) {
     db.insert(screenMessages)
       .values({
         id: crypto.randomUUID(),
@@ -776,7 +814,7 @@ aiRoutes.post('/apply-chat', async (c) => {
       })
       .run();
   }
-  const reply = parsed.reply?.trim() || 'Desain berhasil diperbarui.';
+  const reply = typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : 'Desain berhasil diperbarui.';
   db.insert(screenMessages)
     .values({
       id: crypto.randomUUID(),
@@ -827,8 +865,8 @@ aiRoutes.post('/apply-screen-plan', async (c) => {
   if (Array.isArray(body?.screens) && body.screens.length > 0) {
     rawList = extractScreenItems(body.screens);
   } else {
-    const job = body?.jobId ? getJob(body.jobId) : null;
-    if (!job || job.status !== 'completed' || !job.resultJson) {
+    const job = isStr(body?.jobId) && body.jobId ? getJob(body.jobId) : null;
+    if (!job || job.status !== 'completed' || !job.resultJson || (job.projectId && job.projectId !== project.id)) {
       return c.json({ error: 'Job not completed' }, 400);
     }
     let parsed: Record<string, unknown>;
@@ -1056,10 +1094,15 @@ aiRoutes.post('/export-zip', async (c) => {
       archive.append(f.content, { name: f.path });
     }
     if (project) {
+      const assetsRoot = path.resolve(UPLOADS_DIR, project.id);
       for (const a of projectAssets) {
-        const fp = path.join(UPLOADS_DIR, project.id, a.filename);
+        const rawName = String(a.filename || '').replace(/\\/g, '/');
+        const baseName = path.posix.basename(rawName);
+        if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
+        const fp = path.resolve(assetsRoot, rawName);
+        if (!fp.startsWith(assetsRoot + path.sep)) continue;
         if (fs.existsSync(fp)) {
-          archive.file(fp, { name: `${assetDir}/${a.filename}` });
+          archive.file(fp, { name: `${assetDir}/${baseName}` });
           packedAssets++;
         }
       }

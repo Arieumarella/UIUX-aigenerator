@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle, CheckCircle2, Code2, Copy, Download, Eye, FileCode2, LayoutGrid, Loader2,
-  Monitor, Moon, Pencil, RefreshCw, Rocket, RotateCcw, Save, Settings2, Smartphone, Sun, Tablet, X, XCircle,
+  Monitor, Moon, Pencil, RefreshCw, Rocket, RotateCcw, Save, Settings2, Smartphone, Sun, Tablet, Wand2, X, XCircle,
 } from 'lucide-react';
 import { api, type AppFilesResponse, type AppStateResponse, type ScreenRow } from '../../lib/api';
 import { normalizeAppSpec } from '../../../../shared/appSpecNormalize';
@@ -41,6 +41,7 @@ const VP_WIDTH: Record<PreviewViewport, number> = { desktop: 1280, tablet: 768, 
 export default function AppBuildModal({ projectId, projectName, screens = [], tokens = {}, onClose }: Props) {
   const qc = useQueryClient();
   const hydrated = useRef(false);
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
   const { data: appState, refetch } = useQuery({
     queryKey: ['app-state', projectId],
@@ -154,6 +155,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
   // Handle clickable navigation inside the preview iframe
   useEffect(() => {
     const handler = (ev: MessageEvent) => {
+      if (ev.source && ev.source !== previewIframeRef.current?.contentWindow) return;
       const msg = ev.data as { type?: string; target?: string };
       if (!msg || msg.type !== 'KF_PREVIEW_NAV' || !msg.target) return;
       const clean = msg.target.replace(/^\/+/, '').split(/[?#]/)[0].toLowerCase();
@@ -207,6 +209,8 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
       const normalized = normalizeAppSpec(parsed, { presetId, appName: projectName });
       if (!normalized.spec) throw new Error(normalized.errors.join('; ') || 'Spec tidak valid');
       setSpecText(JSON.stringify(normalized.spec, null, 2));
+      // Persist analyzed spec so refresh/build uses the same spec
+      await api.put(`/api/app/${projectId}/spec`, { spec: normalized.spec });
       qc.invalidateQueries({ queryKey: ['app-state', projectId] });
       toast.success(
         `${normalized.spec.entities.length} entitas · ${normalized.spec.endpoints.length} endpoint · ${normalized.spec.pages.length} halaman`,
@@ -238,9 +242,26 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
   };
 
   const cancelBuild = async () => {
-    await api.post(`/api/app/${projectId}/cancel`).catch(() => {});
-    await refetch();
-    toast.info('Permintaan pembatalan dikirim');
+    try {
+      await api.post(`/api/app/${projectId}/cancel`);
+      await refetch();
+      toast.info('Permintaan pembatalan dikirim');
+    } catch (e) {
+      toast.error(`Gagal membatalkan build: ${(e as Error).message}`);
+    }
+  };
+
+  const fixWarnings = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/api/app/${projectId}/fix-warnings`);
+      await refetch();
+      toast.info('AI sedang memperbaiki warning build…');
+    } catch (e) {
+      toast.error(`Gagal memulai perbaikan: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const rebuildStep = async (stepKey: string) => {
@@ -283,6 +304,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
         { spec: parsedSpec },
       );
       qc.invalidateQueries({ queryKey: ['project', projectId] });
+      qc.invalidateQueries({ queryKey: ['screens', projectId] });
       toast.success(
         res.added.length
           ? `${res.added.length} halaman baru ditambahkan ke Kanvas (${res.totalScreens} total)`
@@ -542,8 +564,20 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
                 )}
                 {buildState.warnings.length > 0 && (
                   <details className="text-[11px] text-amber-700 dark:text-amber-400">
-                    <summary className="cursor-pointer font-semibold">
-                      {buildState.warnings.length} catatan validasi statis
+                    <summary className="cursor-pointer font-semibold flex items-center gap-2">
+                      <span>
+                        {buildState.warnings.length} catatan validasi statis
+                      </span>
+                      {buildState.status === 'completed' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={fixWarnings}
+                          className="kf-btn-outline !py-0.5 !px-2 !text-[10px] !text-amber-700 dark:!text-amber-400"
+                        >
+                          <Wand2 className="w-3 h-3" /> Perbaiki dengan AI
+                        </button>
+                      )}
                     </summary>
                     <ul className="mt-1 space-y-0.5 pl-4 list-disc">
                       {buildState.warnings.slice(0, 10).map((w) => (
@@ -760,6 +794,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
                   </div>
                   <iframe
                     key={`${activePreviewPage?.slug}-${previewSource}-${previewDark}`}
+                    ref={previewIframeRef}
                     title={`Preview ${activePreviewPage?.title || 'App'}`}
                     sandbox="allow-scripts"
                     srcDoc={previewSrcDoc}

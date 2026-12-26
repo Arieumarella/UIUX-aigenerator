@@ -6,6 +6,7 @@ import { users } from '../db/schema.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { hashPassword, invalidateUserSessions } from '../services/authService.js';
 import type { UserRole } from '../../shared/types.js';
+import { isStr, str } from '../lib/validate.js';
 
 export const usersRoutes = new Hono();
 usersRoutes.use('*', requireAuth, requireRole('admin'));
@@ -28,11 +29,11 @@ usersRoutes.get('/', (c) => {
 
 usersRoutes.post('/', async (c) => {
   const body = await c.req
-    .json<{ username?: string; password?: string; role?: UserRole }>()
+    .json<{ username?: unknown; password?: unknown; role?: unknown }>()
     .catch(() => null);
-  const username = body?.username?.trim();
-  const password = body?.password || '';
-  const role: UserRole = body?.role && VALID_ROLES.has(body.role) ? body.role : 'editor';
+  const username = str(body?.username);
+  const password = typeof body?.password === 'string' ? body.password : '';
+  const role: UserRole = isStr(body?.role) && VALID_ROLES.has(body.role as UserRole) ? (body.role as UserRole) : 'editor';
 
   if (!username || username.length < 3) return c.json({ error: 'Username minimal 3 karakter' }, 400);
   if (password.length < 8) return c.json({ error: 'Password minimal 8 karakter' }, 400);
@@ -54,31 +55,31 @@ usersRoutes.post('/', async (c) => {
 
 usersRoutes.put('/:id/role', async (c) => {
   const id = c.req.param('id');
-  const body = await c.req.json<{ role?: UserRole }>().catch(() => null);
-  if (!body?.role || !VALID_ROLES.has(body.role)) return c.json({ error: 'Role tidak valid' }, 400);
+  const body = await c.req.json<{ role?: unknown }>().catch(() => null);
+  if (!isStr(body?.role) || !VALID_ROLES.has(body.role as UserRole)) return c.json({ error: 'Role tidak valid' }, 400);
+  const role = body.role as UserRole;
 
   const target = db.select().from(users).where(eq(users.id, id)).get();
   if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
 
-  if (target.role === 'admin' && body.role !== 'admin') {
+  if (target.role === 'admin' && role !== 'admin') {
     const adminCount = db.select().from(users).where(eq(users.role, 'admin')).all().length;
     if (adminCount <= 1) return c.json({ error: 'Tidak bisa menurunkan admin terakhir' }, 400);
   }
 
-  db.update(users).set({ role: body.role }).where(eq(users.id, id)).run();
+  db.update(users).set({ role }).where(eq(users.id, id)).run();
   return c.json({ ok: true });
 });
 
 usersRoutes.post('/:id/reset-password', async (c) => {
   const id = c.req.param('id');
-  const body = await c.req.json<{ newPassword?: string }>().catch(() => null);
-  if (!body?.newPassword || body.newPassword.length < 8) {
-    return c.json({ error: 'Password baru minimal 8 karakter' }, 400);
-  }
+  const body = await c.req.json<{ newPassword?: unknown }>().catch(() => null);
+  const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+  if (newPassword.length < 8) return c.json({ error: 'Password baru minimal 8 karakter' }, 400);
   const target = db.select().from(users).where(eq(users.id, id)).get();
   if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
 
-  db.update(users).set({ passwordHash: hashPassword(body.newPassword) }).where(eq(users.id, id)).run();
+  db.update(users).set({ passwordHash: hashPassword(newPassword) }).where(eq(users.id, id)).run();
   invalidateUserSessions(id);
   return c.json({ ok: true });
 });

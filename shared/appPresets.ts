@@ -1,4 +1,4 @@
-// KanvasForge — preset aplikasi & katalog stack polyglot independen (user bebas pilih per layer).
+// Kodingin — preset aplikasi & katalog stack polyglot independen (user bebas pilih per layer).
 import type { AppArchitecture, AppPresetId, FullstackStackConfig, TargetStack } from './types.js';
 
 export interface AppPreset {
@@ -27,7 +27,7 @@ export const APP_PRESETS: AppPreset[] = [
     auth: 'email+password, scrypt, session cookie httpOnly',
     requiredFiles: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', 'db/schema.ts', 'server/index.ts', 'src/main.tsx'],
     ownership: {
-      db: ['db/', 'drizzle/'],
+      db: ['db/', 'drizzle/', 'drizzle.config.ts'],
       api: ['server/'],
       client: ['src/', 'index.html', 'vite.config.ts', 'tsconfig.json'],
       infra: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', '.gitignore', 'tsconfig.server.json', '.github/'],
@@ -45,7 +45,7 @@ export const APP_PRESETS: AppPreset[] = [
     auth: 'email+password, scrypt, session cookie httpOnly',
     requiredFiles: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', 'db/schema.ts', 'app/layout.tsx'],
     ownership: {
-      db: ['db/', 'drizzle/'],
+      db: ['db/', 'drizzle/', 'drizzle.config.ts'],
       api: ['server/'],
       client: ['app/', 'components/', 'public/'],
       infra: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', '.gitignore', 'next.config.ts', 'tailwind.config.ts'],
@@ -63,7 +63,7 @@ export const APP_PRESETS: AppPreset[] = [
     auth: 'email+password, scrypt, session cookie httpOnly',
     requiredFiles: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', 'db/schema.ts', 'server/index.ts', 'src/main.tsx'],
     ownership: {
-      db: ['db/', 'drizzle/'],
+      db: ['db/', 'drizzle/', 'drizzle.config.ts'],
       api: ['server/'],
       client: ['src/', 'index.html', 'vite.config.ts', 'tsconfig.json'],
       infra: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', '.gitignore', 'tsconfig.server.json', '.github/'],
@@ -81,7 +81,7 @@ export const APP_PRESETS: AppPreset[] = [
     auth: 'email+password, scrypt, session cookie httpOnly',
     requiredFiles: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', 'db/schema.ts', 'server/index.ts', 'src/main.tsx'],
     ownership: {
-      db: ['db/', 'drizzle/'],
+      db: ['db/', 'drizzle/', 'drizzle.config.ts'],
       api: ['server/'],
       client: ['src/', 'index.html', 'vite.config.ts', 'tsconfig.json'],
       infra: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', '.gitignore', 'tsconfig.server.json', '.github/'],
@@ -101,7 +101,7 @@ export const APP_PRESETS: AppPreset[] = [
     ownership: {
       db: ['supabase/'],
       api: ['supabase/'],
-      client: ['public/', 'assets/'],
+      client: ['public/', 'assets/', 'index.html'],
       infra: ['README.md', '.env.example', '.gitignore', 'vercel.json'],
     },
     conventions:
@@ -389,16 +389,28 @@ export function resolveBestPresetId(cfg: {
 
   if (be.includes('supabase') || db.includes('supabase')) return 'html-supabase';
   if (fe.includes('next.js') || be.includes('next.js')) return 'next-hono-pg';
-  if (be.includes('express') || db.includes('mysql') || db.includes('mariadb')) return 'react-express-mysql';
+  // Resolve from the database first so e.g. Express+SQLite or Hono+MySQL pick the right DB preset.
   if (db.includes('sqlite')) return 'react-hono-sqlite';
+  if (db.includes('mysql') || db.includes('mariadb')) {
+    return be.includes('express') ? 'react-express-mysql' : 'react-hono-pg';
+  }
+  if (be.includes('express') && !db) return 'react-express-mysql';
   return 'react-hono-pg';
 }
 
 export function mapFrontendToTargetStack(frontend: string): TargetStack {
-  const f = frontend.toLowerCase();
-  if (f.includes('vue') || f.includes('nuxt')) return 'vue';
+  const f = (frontend || '').toLowerCase();
+  const exact = FULLSTACK_FRONTEND_OPTIONS.find(
+    (o) => o.label.toLowerCase() === f || o.id.toLowerCase() === f,
+  );
+  if (exact) return exact.targetStack;
+  if (f.includes('vue') || f.includes('nuxt') || f.includes('inertia-vue')) return 'vue';
   if (f.includes('svelte')) return 'svelte';
-  if (f.includes('html') || f.includes('blade') || f.includes('codeigniter')) return 'html';
+  if (
+    /html|blade|livewire|codeigniter|django|templ|hotwire|rails erb|htmx|astro|angular|minimal|api docs/.test(f)
+  ) {
+    return 'html';
+  }
   return 'react';
 }
 
@@ -612,22 +624,36 @@ export function resolveStackProfile(cfg: Partial<FullstackStackConfig>, fallback
   // 8. Node.js / Bun / TypeScript (or Next.js) — preserves default Node presets cleanly
   const isNodeKnown = /hono|express|next\.js|nestjs|fastify|adonis|elysia/.test(be) && !isMongo;
   if (isNodeKnown && (fe.includes('react') || fe.includes('next.js') || fe.includes('html')) && !/fastify|nestjs|adonis|elysia|astro|angular|solid|remix/.test(be + ' ' + fe)) {
-    const matched = getAppPreset(resolveBestPresetId(cfg));
+    const resolvedPresetId: AppPresetId = isAppPresetId(cfg.presetId)
+      ? cfg.presetId
+      : resolveBestPresetId({
+          frontend: cfg.frontend || preset.frontend,
+          backend: cfg.backend || preset.backend,
+          database: cfg.database || preset.database,
+        });
+    const matched = getAppPreset(resolvedPresetId);
+    const isNext = fe.includes('next.js') || be.includes('next.js');
+    const dbLabel = cfg.database || preset.database;
+    const beLabel = cfg.backend || preset.backend;
     return {
       isNodeDefault: true,
       ecosystem: 'node',
       isMongo: false,
       architecture,
-      ownership: matched.ownership,
+      ownership: {
+        db: ['db/', 'drizzle/', 'drizzle.config.ts'],
+        api: ['server/'],
+        client: isNext ? ['app/', 'components/', 'public/'] : ['src/', 'index.html', 'vite.config.ts', 'tsconfig.json'],
+        infra: ['package.json', 'README.md', '.env.example', 'Dockerfile', 'compose.yaml', '.gitignore', 'tsconfig.server.json', '.github/'],
+      },
       requiredFiles: matched.requiredFiles,
       dbTips: `Typical: db/schema.ts, db/client.ts, drizzle/0000_init.sql, db/seed.ts, drizzle.config.ts. ${dbEngineNote}`,
-      apiTips: 'Typical: server/index.ts, server/app.ts, server/middleware/auth.ts, server/routes/*.ts, server/lib/validation.ts.',
-      clientTips:
-        matched.id === 'next-hono-pg'
-          ? 'Typical: app/layout.tsx, app/**/page.tsx, components/*.tsx, lib/api.ts.'
-          : 'Typical: src/main.tsx, src/App.tsx, src/lib/api.ts, src/lib/auth.ts, src/components/*.tsx, src/pages/*.tsx.',
+      apiTips: `Typical: server/index.ts, server/app.ts, server/middleware/auth.ts, server/routes/*.ts, server/lib/validation.ts (${beLabel}).`,
+      clientTips: isNext
+        ? 'Typical: app/layout.tsx, app/**/page.tsx, components/*.tsx, lib/api.ts.'
+        : 'Typical: src/main.tsx, src/App.tsx, src/lib/api.ts, src/lib/auth.ts, src/components/*.tsx, src/pages/*.tsx.',
       infraTips: 'Typical: package.json, README.md, .env.example, Dockerfile, compose.yaml, .gitignore.',
-      conventions: matched.conventions,
+      conventions: `Monorepo satu paket: frontend di ${isNext ? 'app/' : 'src/'}, backend di server/, skema Drizzle (${dbLabel}) di db/. Satu package.json di root.`,
     };
   }
 
@@ -639,7 +665,7 @@ export function resolveStackProfile(cfg: Partial<FullstackStackConfig>, fallback
     isMongo,
     architecture,
     ownership: {
-      db: isPhpMicro ? ['migrations/', 'src/Entity/'] : ['backend/db/', 'backend/migrations/', 'db/', 'migrations/'],
+      db: isPhpMicro ? ['migrations/', 'src/Entity/', 'drizzle.config.ts'] : ['backend/db/', 'backend/migrations/', 'db/', 'migrations/', 'drizzle.config.ts'],
       api: isPhpMicro ? ['src/', 'config/'] : ['backend/', 'server/', 'api/'],
       client: ['frontend/', 'resources/', 'src/', 'app/', 'public/'],
       infra: ['package.json', 'composer.json', 'backend/package.json', 'backend/pom.xml', 'backend/build.gradle', 'backend/Gemfile', 'backend/mix.exs', 'frontend/package.json', 'Dockerfile', 'compose.yaml', '.env.example', 'README.md', '.gitignore'],

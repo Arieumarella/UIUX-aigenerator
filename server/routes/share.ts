@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
-import { db } from '../db/index.js';
+import { db, sqlite } from '../db/index.js';
 import {
   assets,
   projects,
@@ -19,9 +19,10 @@ import {
 } from '../db/schema.js';
 import { eq, asc } from 'drizzle-orm';
 import { requireAuth, requireRole, clientIp } from '../middleware/auth.js';
-import { UPLOADS_DIR } from './assets.js';
+import { UPLOADS_DIR, safeAssetPath } from './assets.js';
 import { decryptSecret } from '../services/crypto.js';
 import { getRouterConfig, saveRouterConfig } from '../services/settingsService.js';
+import { isStr, str } from '../lib/validate.js';
 
 export const shareRoutes = new Hono();
 
@@ -51,8 +52,8 @@ shareRoutes.post('/admin/project/:projectId', async (c) => {
   const projectId = c.req.param('projectId');
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{ pin?: string; allowComments?: boolean }>().catch(() => ({}) as { pin?: string; allowComments?: boolean });
-  const pin = body?.pin?.trim();
+  const body = await c.req.json<{ pin?: unknown; allowComments?: unknown }>().catch(() => null);
+  const pin = str(body?.pin);
   if (pin && !/^\d{4,8}$/.test(pin)) return c.json({ error: 'PIN must be 4-8 digits' }, 400);
   const token = crypto.randomBytes(16).toString('hex');
   const id = crypto.randomUUID();
@@ -124,6 +125,7 @@ shareRoutes.get('/admin/backup/export', async (c) => {
     settings: safeSettings,
     screenMessages: db.select().from(screenMessages).all(),
     components: db.select().from(components).all(),
+    shareLinks: db.select().from(shareLinks).all(),
   };
 
   archive.append(JSON.stringify(dump, null, 2), { name: 'kanvasforge-dump.json' });
@@ -142,9 +144,10 @@ shareRoutes.get('/admin/backup/export', async (c) => {
 });
 
 shareRoutes.post('/admin/backup/restore', async (c) => {
-  const form = await c.req.formData();
-  const file = form.get('file') as File | null;
-  if (!file) return c.json({ error: 'file required' }, 400);
+  const form = await c.req.formData().catch(() => null);
+  if (!form) return c.json({ error: 'Multipart form-data required' }, 400);
+  const file = form.get('file');
+  if (!file || typeof file === 'string') return c.json({ error: 'file required' }, 400);
 
   let zip: AdmZip;
   try {
@@ -160,74 +163,113 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
 
   try {
     const dump = JSON.parse(dumpEntry.getData().toString('utf-8'));
-
-    for (const t of dump.projects || []) {
-      db.insert(projects).values(t).onConflictDoUpdate({ target: projects.id, set: t }).run();
+    if (!dump || typeof dump !== 'object' || Array.isArray(dump)) {
+      return c.json({ error: 'Format kanvasforge-dump.json tidak valid' }, 400);
     }
-    for (const t of dump.screens || []) {
-      db.insert(screens).values(t).onConflictDoUpdate({ target: screens.id, set: t }).run();
-    }
-    for (const t of dump.screenSnapshots || []) {
-      db.insert(screenSnapshots).values(t).onConflictDoUpdate({ target: screenSnapshots.id, set: t }).run();
-    }
-    for (const t of dump.comments || []) {
-      db.insert(comments).values(t).onConflictDoUpdate({ target: comments.id, set: t }).run();
-    }
-    for (const t of dump.assets || []) {
-      db.insert(assets).values(t).onConflictDoUpdate({ target: assets.id, set: t }).run();
-    }
-    for (const t of dump.skills || []) {
-      db.insert(skills).values(t).onConflictDoUpdate({ target: skills.id, set: t }).run();
-    }
-    for (const t of dump.settings || []) {
-      if (t.key === 'router_config') {
-        try {
-          const parsed = JSON.parse(t.valueJson || '{}') as { apiKey?: string; [k: string]: unknown };
-          if (!parsed.apiKey) {
-            parsed.apiKey = getRouterConfig().apiKey;
-          }
-          saveRouterConfig(parsed);
-          continue;
-        } catch {
-          // fallback to direct insert
-        }
+    const dumpKeys = [
+      'projects', 'screens', 'screenSnapshots', 'comments', 'assets',
+      'skills', 'settings', 'screenMessages', 'components', 'shareLinks',
+    ];
+    for (const key of dumpKeys) {
+      if (dump[key] === undefined) continue;
+      if (!Array.isArray(dump[key])) {
+        return c.json({ error: `Field ${key} harus berupa array` }, 400);
       }
-      db.insert(settings).values(t).onConflictDoUpdate({ target: settings.key, set: t }).run();
+      if (dump[key].some((row: unknown) => !row || typeof row !== 'object' || Array.isArray(row))) {
+        return c.json({ error: `Field ${key} berisi baris tidak valid` }, 400);
+      }
     }
-    for (const t of dump.screenMessages || []) {
-      db.insert(screenMessages).values(t).onConflictDoUpdate({ target: screenMessages.id, set: t }).run();
+    const projectsRows = (dump.projects || []) as Record<string, unknown>[];
+    const screensRows = (dump.screens || []) as Record<string, unknown>[];
+    const commentsRows = (dump.comments || []) as Record<string, unknown>[];
+    const assetsRows = (dump.assets || []) as Record<string, unknown>[];
+    const settingsRows = (dump.settings || []) as Record<string, unknown>[];
+    for (const r of [...projectsRows, ...screensRows, ...commentsRows, ...assetsRows]) {
+      if (typeof r.id !== 'string' || !r.id) return c.json({ error: 'Baris dump tanpa id valid' }, 400);
     }
-    for (const t of dump.components || []) {
-      db.insert(components).values(t).onConflictDoUpdate({ target: components.id, set: t }).run();
+    for (const r of settingsRows) {
+      if (typeof r.key !== 'string' || typeof r.valueJson !== 'string') {
+        return c.json({ error: 'Baris settings dump tidak valid' }, 400);
+      }
     }
 
-    const uploadsRoot = path.resolve(UPLOADS_DIR);
-    for (const entry of zip.getEntries()) {
-      if (entry.isDirectory) continue;
-      const entryName = entry.entryName.replace(/\\/g, '/');
-      if (!entryName.startsWith('uploads/')) continue;
-      const rel = entryName.slice('uploads/'.length);
-      if (!rel || rel.includes('..') || path.isAbsolute(rel)) continue;
-      const dest = path.resolve(uploadsRoot, rel);
-      if (!dest.startsWith(uploadsRoot + path.sep)) continue;
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, entry.getData());
-    }
+    const restoreUploads = () => {
+      const uploadsRoot = path.resolve(UPLOADS_DIR);
+      for (const entry of zip.getEntries()) {
+        if (entry.isDirectory) continue;
+        const entryName = entry.entryName.replace(/\\/g, '/');
+        if (!entryName.startsWith('uploads/')) continue;
+        const rel = entryName.slice('uploads/'.length);
+        if (!rel || rel.includes('..') || path.isAbsolute(rel)) continue;
+        const dest = path.resolve(uploadsRoot, rel);
+        if (!dest.startsWith(uploadsRoot + path.sep)) continue;
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, entry.getData());
+      }
+    };
+
+    sqlite.transaction(() => {
+      for (const t of projectsRows) {
+        db.insert(projects).values(t as typeof projects.$inferInsert).onConflictDoUpdate({ target: projects.id, set: t }).run();
+      }
+      for (const t of dump.screens || []) {
+        db.insert(screens).values(t).onConflictDoUpdate({ target: screens.id, set: t }).run();
+      }
+      for (const t of dump.screenSnapshots || []) {
+        db.insert(screenSnapshots).values(t).onConflictDoUpdate({ target: screenSnapshots.id, set: t }).run();
+      }
+      for (const t of commentsRows) {
+        db.insert(comments).values(t as typeof comments.$inferInsert).onConflictDoUpdate({ target: comments.id, set: t }).run();
+      }
+      for (const t of assetsRows) {
+        db.insert(assets).values(t as typeof assets.$inferInsert).onConflictDoUpdate({ target: assets.id, set: t }).run();
+      }
+      for (const t of dump.skills || []) {
+        db.insert(skills).values(t).onConflictDoUpdate({ target: skills.id, set: t }).run();
+      }
+      for (const raw of settingsRows) {
+        const t = raw as { key: string; valueJson: string; [k: string]: unknown };
+        if (t.key === 'router_config') {
+          try {
+            const parsed = JSON.parse(t.valueJson || '{}') as { apiKey?: string; [k: string]: unknown };
+            if (!parsed.apiKey) {
+              parsed.apiKey = getRouterConfig().apiKey;
+            }
+            saveRouterConfig(parsed);
+            continue;
+          } catch {
+            // fallback to direct insert
+          }
+        }
+        db.insert(settings).values(t as typeof settings.$inferInsert).onConflictDoUpdate({ target: settings.key, set: t }).run();
+      }
+      for (const t of dump.screenMessages || []) {
+        db.insert(screenMessages).values(t).onConflictDoUpdate({ target: screenMessages.id, set: t }).run();
+      }
+      for (const t of dump.components || []) {
+        db.insert(components).values(t).onConflictDoUpdate({ target: components.id, set: t }).run();
+      }
+      for (const t of dump.shareLinks || []) {
+        db.insert(shareLinks).values(t).onConflictDoUpdate({ target: shareLinks.id, set: t }).run();
+      }
+    })();
+    restoreUploads();
 
     return c.json({
       ok: true,
-      projects: (dump.projects || []).length,
-      screens: (dump.screens || []).length,
-      assets: (dump.assets || []).length,
+      projects: projectsRows.length,
+      screens: screensRows.length,
+      assets: assetsRows.length,
     });
   } catch (err) {
-    return c.json({ error: String((err as Error).message || err) }, 500);
+    return c.json({ error: `Gagal restore backup: ${String((err as Error).message || err)}` }, 400);
   }
 });
 
 // ---- Public share access (PIN gate with shared rate limiter) ----
 const attempts = new Map<string, number[]>();
 const PIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_PIN_KEYS = 5000;
 
 function checkSharePin(
   c: Context,
@@ -238,6 +280,15 @@ function checkSharePin(
 
   const key = `${link.token}:${clientIp(c)}`;
   const now = Date.now();
+  if (attempts.size > MAX_PIN_KEYS) {
+    for (const [k, ts] of attempts) {
+      if (ts.every((t) => now - t >= PIN_WINDOW_MS)) attempts.delete(k);
+      if (attempts.size <= MAX_PIN_KEYS) break;
+    }
+    while (attempts.size > MAX_PIN_KEYS) {
+      attempts.delete(attempts.keys().next().value as string);
+    }
+  }
   const recent = (attempts.get(key) || []).filter((t) => now - t < PIN_WINDOW_MS);
   if (recent.length >= 5) {
     const retryAfter = Math.ceil((recent[0] + PIN_WINDOW_MS - now) / 1000);
@@ -284,7 +335,9 @@ shareRoutes.get('/:token', async (c) => {
     },
     allowComments: !!link.allowComments,
     screens: screenRows.map(({ htmlContent, ...s }) => ({ ...s, hasHtml: !!htmlContent })),
-    comments: link.allowComments ? commentRows.filter((cm) => cm.status !== 'resolved') : [],
+    comments: link.allowComments
+      ? commentRows.filter((cm) => cm.status !== 'resolved' && cm.source === 'share')
+      : [],
   });
 });
 
@@ -315,10 +368,11 @@ shareRoutes.get('/:token/assets/:assetId', (c) => {
 
   const asset = db.select().from(assets).where(eq(assets.id, c.req.param('assetId'))).get();
   if (!asset || asset.projectId !== link.projectId) return c.json({ error: 'Not found' }, 404);
-  const fp = path.join(UPLOADS_DIR, asset.projectId, asset.filename);
-  if (!fs.existsSync(fp)) return c.json({ error: 'File missing' }, 404);
+  const fp = safeAssetPath(asset.projectId, asset.filename);
+  if (!fp || !fs.existsSync(fp)) return c.json({ error: 'File missing' }, 404);
   c.header('Content-Type', asset.mimeType);
   c.header('Cache-Control', 'public, max-age=86400');
+  if (asset.mimeType === 'image/svg+xml') c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
   return c.body(fs.readFileSync(fp));
 });
 
@@ -331,20 +385,25 @@ shareRoutes.post('/:token/comments', async (c) => {
 
   const body = await c.req
     .json<{
-      screenId?: string;
-      targetUid?: string;
-      elementTag?: string;
-      elementSnippet?: string;
-      pinXPct?: number;
-      pinYPct?: number;
-      authorName?: string;
-      instruction?: string;
+      screenId?: unknown;
+      targetUid?: unknown;
+      elementTag?: unknown;
+      elementSnippet?: unknown;
+      pinXPct?: unknown;
+      pinYPct?: unknown;
+      authorName?: unknown;
+      instruction?: unknown;
     }>()
     .catch(() => null);
-  const screen = body?.screenId ? db.select().from(screens).where(eq(screens.id, body.screenId)).get() : null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  const screen = isStr(body.screenId) && body.screenId ? db.select().from(screens).where(eq(screens.id, body.screenId)).get() : null;
   if (!screen || screen.projectId !== link.projectId) return c.json({ error: 'Invalid screen' }, 400);
-  if (!body?.targetUid || !body.instruction?.trim()) return c.json({ error: 'targetUid & instruction required' }, 400);
-  if (typeof body.pinXPct !== 'number' || typeof body.pinYPct !== 'number') return c.json({ error: 'pin coordinates required' }, 400);
+  const targetUid = isStr(body.targetUid) ? body.targetUid : '';
+  const instruction = isStr(body.instruction) ? body.instruction.trim() : '';
+  if (!targetUid || !instruction) return c.json({ error: 'targetUid & instruction required' }, 400);
+  if (typeof body.pinXPct !== 'number' || typeof body.pinYPct !== 'number' || !Number.isFinite(body.pinXPct) || !Number.isFinite(body.pinYPct)) {
+    return c.json({ error: 'pin coordinates required' }, 400);
+  }
 
   const id = crypto.randomUUID();
   db.insert(comments)
@@ -352,14 +411,15 @@ shareRoutes.post('/:token/comments', async (c) => {
       id,
       projectId: link.projectId,
       screenId: screen.id,
-      targetUid: body.targetUid,
-      elementTag: body.elementTag || null,
-      elementSnippet: (body.elementSnippet || '').slice(0, 500),
+      targetUid,
+      elementTag: isStr(body.elementTag) && body.elementTag ? body.elementTag.slice(0, 40) : null,
+      elementSnippet: (isStr(body.elementSnippet) ? body.elementSnippet : '').slice(0, 500),
       pinXPct: Math.max(0, Math.min(100, body.pinXPct)),
       pinYPct: Math.max(0, Math.min(100, body.pinYPct)),
-      authorName: (body.authorName || 'Reviewer').slice(0, 60),
-      instruction: body.instruction.trim().slice(0, 2000),
+      authorName: ((isStr(body.authorName) && body.authorName.trim()) || 'Reviewer').slice(0, 60),
+      instruction: instruction.slice(0, 2000),
       status: 'open',
+      source: 'share',
       createdAt: Date.now(),
     })
     .run();

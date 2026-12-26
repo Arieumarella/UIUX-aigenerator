@@ -5,6 +5,7 @@ import { db, nowMs } from '../db/index.js';
 import { components } from '../db/schema.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { sanitizeAiHtml } from '../services/htmlDom.js';
+import { isStr, str } from '../lib/validate.js';
 
 export const componentsRoutes = new Hono();
 componentsRoutes.use('*', requireAuth);
@@ -16,10 +17,10 @@ componentsRoutes.get('/', (c) => {
 
 componentsRoutes.post('/', requireRole('admin', 'editor'), async (c) => {
   const body = await c.req
-    .json<{ name?: string; category?: string; htmlContent?: string; projectId?: string }>()
+    .json<{ name?: unknown; category?: unknown; htmlContent?: unknown; projectId?: unknown }>()
     .catch(() => null);
-  const name = body?.name?.trim();
-  const html = body?.htmlContent?.trim();
+  const name = str(body?.name);
+  const html = str(body?.htmlContent);
   if (!name) return c.json({ error: 'Nama komponen wajib diisi' }, 400);
   if (!html) return c.json({ error: 'HTML komponen kosong' }, 400);
 
@@ -28,9 +29,9 @@ componentsRoutes.post('/', requireRole('admin', 'editor'), async (c) => {
   db.insert(components)
     .values({
       id,
-      projectId: body?.projectId || null,
+      projectId: isStr(body?.projectId) && body.projectId ? body.projectId : null,
       name: name.slice(0, 80),
-      category: (body?.category || 'section').slice(0, 40),
+      category: (str(body?.category) || 'section').slice(0, 40),
       htmlContent: sanitizeAiHtml(html),
       createdBy: user.username,
       createdAt: nowMs(),

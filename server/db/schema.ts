@@ -96,6 +96,7 @@ export const comments = sqliteTable('comments', {
   attachedAssetIdsJson: text('attached_asset_ids_json').notNull().default('[]'),
   applyGlobally: integer('apply_globally').notNull().default(0),
   status: text('status').notNull().default('open'),
+  source: text('source').notNull().default('internal'),
   createdAt: integer('created_at').notNull(),
 });
 

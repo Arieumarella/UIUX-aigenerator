@@ -70,9 +70,11 @@ function rpcError(id: string | number | null, code: number, message: string, dat
 
 function formatToolResult(payload: unknown, isError = false) {
   const text = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+  const isPlainObject =
+    typeof payload === 'object' && payload !== null && !Array.isArray(payload) && !isError;
   return {
     content: [{ type: 'text', text }],
-    ...(typeof payload === 'object' && payload !== null && !isError ? { structuredContent: payload } : {}),
+    ...(isPlainObject ? { structuredContent: payload } : {}),
     ...(isError ? { isError: true } : {}),
   };
 }
@@ -85,8 +87,11 @@ export async function processSingleMcpRequest(
   if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') {
     return rpcError(msg?.id ?? null, -32600, 'Invalid JSON-RPC request');
   }
+  if (msg.id === null) {
+    return rpcError(null, -32600, 'Invalid JSON-RPC request: id tidak boleh null');
+  }
 
-  const isNotification = msg.id === undefined || msg.id === null;
+  const isNotification = msg.id === undefined;
   const id = msg.id ?? null;
   const method = msg.method;
   const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
@@ -94,7 +99,7 @@ export async function processSingleMcpRequest(
   if (method.startsWith('notifications/')) {
     return null;
   }
-  if (isNotification && method === 'initialized') {
+  if (isNotification) {
     return null;
   }
 
@@ -224,6 +229,11 @@ export async function processSingleMcpRequest(
             if (typeof v === 'string') rawArgs[k] = v;
           }
         }
+        for (const arg of prompt.arguments || []) {
+          if (arg.required && !rawArgs[arg.name]?.trim()) {
+            return rpcError(id, -32602, `Missing required argument: ${arg.name}`);
+          }
+        }
         return { jsonrpc: '2.0', id, result: prompt.render(rawArgs) };
       }
 
@@ -241,6 +251,7 @@ export async function processMcpPayload(
   payload: unknown,
 ): Promise<JsonRpcResponse | JsonRpcResponse[] | null> {
   if (Array.isArray(payload)) {
+    if (!payload.length) return rpcError(null, -32600, 'Invalid Request');
     const out: JsonRpcResponse[] = [];
     for (const item of payload) {
       const res = await processSingleMcpRequest(registry, client, item as JsonRpcRequest);

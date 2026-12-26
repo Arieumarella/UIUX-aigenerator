@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS comments (
   author_name TEXT NOT NULL DEFAULT 'Admin', instruction TEXT NOT NULL,
   attached_asset_ids_json TEXT NOT NULL DEFAULT '[]',
   apply_globally INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open',
+  source TEXT NOT NULL DEFAULT 'internal',
   created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS assets (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -110,6 +111,10 @@ if (!projectCols.some((c) => c.name === 'project_type')) {
 }
 if (!projectCols.some((c) => c.name === 'app_config_json')) {
   sqlite.exec("ALTER TABLE projects ADD COLUMN app_config_json TEXT NOT NULL DEFAULT '{}'");
+}
+const commentCols = sqlite.prepare('PRAGMA table_info(comments)').all() as { name: string }[];
+if (!commentCols.some((c) => c.name === 'source')) {
+  sqlite.exec("ALTER TABLE comments ADD COLUMN source TEXT NOT NULL DEFAULT 'internal'");
 }
 
 export const db = drizzle(sqlite, { schema });

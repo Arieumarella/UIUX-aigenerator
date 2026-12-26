@@ -42,8 +42,11 @@ export function createApp(opts?: { includeStatic?: boolean }) {
   });
 
   app.post('/api/client-error', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { message?: string; stack?: string; url?: string };
-    console.error('[client-error]', body.url, body.message, (body.stack || '').slice(0, 1500));
+    const raw = await c.req.json<unknown>().catch(() => null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return c.json({ ok: true });
+    const body = raw as Record<string, unknown>;
+    const clip = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '');
+    console.error('[client-error]', clip(body.url, 300), clip(body.message, 300), clip(body.stack, 1500));
     return c.json({ ok: true });
   });
 
@@ -61,6 +64,10 @@ export function createApp(opts?: { includeStatic?: boolean }) {
 
   // Streamable HTTP MCP Server for Hermes Agent & MCP clients
   app.route('/mcp', createMcpRoutes(app.fetch));
+
+  // Unknown API/MCP paths must return JSON 404, not the SPA index.html.
+  app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
+  app.all('/mcp/*', (c) => c.json({ error: 'Not found' }, 404));
 
   if (opts?.includeStatic !== false) {
     const DIST = process.env.KF_DIST_DIR || path.join(process.cwd(), 'dist');

@@ -3,7 +3,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import { db, nowMs } from '../db/index.js';
 import { aiJobs, projects } from '../db/schema.js';
 import type { AppPresetId, AppSpec, CompiledFile, FullstackStackConfig, JobType } from '../../shared/types.js';
-import { getAppPreset, isAppPresetId, resolveStackProfile, type StackProfile } from '../../shared/appPresets.js';
+import { getAppPreset, isAppPresetId, presetToFullstackConfig, resolveStackProfile, type StackProfile } from '../../shared/appPresets.js';
 import { getRouterConfig } from './settingsService.js';
 import { composeSystemPrompt, pickModelForJob } from './skillEngine.js';
 import { runChatWithContinue } from './jobRunner.js';
@@ -198,16 +198,23 @@ export function startAppBuild(projectId: string, presetId?: string): AppBuildSta
     updatedAt: nowMs(),
   };
   const runtime: BuildRuntime = { state, files: new Map(), owners: new Map() };
+  const liveBuild = builds.get(projectId);
+  if (liveBuild?.state.status === 'running') throw new Error('Build aplikasi masih berjalan');
   builds.set(projectId, runtime);
 
   const ctrl = new AbortController();
   controllers.set(projectId, ctrl);
+  const presetChanged = preset !== project.appStackPreset;
   db.update(projects)
-    .set({ appStackPreset: preset, updatedAt: nowMs() })
+    .set({
+      appStackPreset: preset,
+      ...(presetChanged ? { appConfigJson: JSON.stringify(presetToFullstackConfig(preset)) } : {}),
+      updatedAt: nowMs(),
+    })
     .where(eq(projects.id, projectId))
     .run();
 
-  queueMicrotask(() => runAppBuild(runtime, preset, [ ...STEPS ], ctrl.signal));
+  queueMicrotask(() => runAppBuild(runtime, preset, [ ...STEPS ], ctrl.signal, ctrl));
   return state;
 }
 
@@ -234,20 +241,18 @@ export function startAppStepRebuild(projectId: string, stepKey: AppStepKey): App
     }
   }
   const profile = resolveStackProfile(customCfg, preset);
+  const ownership = profile.ownership as Record<StepKey, string[]>;
+  const targetStep = stepKey;
   const targetPrefixes = profile.ownership[stepKey];
 
   const files = new Map<string, string>();
   const owners = new Map<string, StepKey>();
   for (const f of prev.files) {
-    // Drop old files belonging exclusively to the rebuilt step so stale removed files don't linger
-    if (isOwnedBy(f.path, targetPrefixes)) continue;
+    // Drop old files exclusively owned by the rebuilt step so stale removed files don't linger
+    const owner = exclusiveOwner(f.path, ownership);
+    if (owner === targetStep) continue;
     files.set(f.path, f.content);
-    for (const k of STEPS) {
-      if (isOwnedBy(f.path, profile.ownership[k])) {
-        owners.set(f.path, k);
-        break;
-      }
-    }
+    if (owner) owners.set(f.path, owner);
   }
 
   const steps: AppBuildStep[] = STEPS.map((key) => {
@@ -272,7 +277,157 @@ export function startAppStepRebuild(projectId: string, stepKey: AppStepKey): App
 
   const ctrl = new AbortController();
   controllers.set(projectId, ctrl);
-  queueMicrotask(() => runAppBuild(runtime, preset, [stepKey], ctrl.signal));
+  queueMicrotask(() => runAppBuild(runtime, preset, [stepKey], ctrl.signal, ctrl));
+  return state;
+}
+
+export function startAppWarningFix(projectId: string): AppBuildState {
+  const existing = builds.get(projectId);
+  if (existing?.state.status === 'running') return existing.state;
+
+  const prev = getAppBuildFiles(projectId);
+  if (!prev || !prev.files.length) throw new Error('Belum ada hasil build sebelumnya.');
+  if (!prev.warnings.length) throw new Error('Tidak ada warning untuk diperbaiki.');
+
+  const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+  if (!project) throw new Error('Project tidak ditemukan');
+
+  let customCfg: Partial<FullstackStackConfig> = {};
+  if (project.appConfigJson) {
+    try {
+      customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
+    } catch {
+      customCfg = {};
+    }
+  }
+  const preset = prev.preset;
+  const profile = resolveStackProfile(customCfg, preset);
+  const spec = readProjectSpec(projectId);
+
+  const files = new Map<string, string>();
+  const owners = new Map<string, StepKey>();
+  for (const f of prev.files) {
+    files.set(f.path, f.content);
+    const owner = exclusiveOwner(f.path, profile.ownership as Record<StepKey, string[]>);
+    if (owner) owners.set(f.path, owner);
+  }
+
+  const state: AppBuildState = {
+    projectId,
+    presetId: preset,
+    status: 'running',
+    currentStep: 'Memperbaiki warning dengan AI…',
+    steps: prev.warnings.length
+      ? (builds.get(projectId)?.state.steps ||
+          STEPS.map((key) => ({ key, title: STEP_TITLE[key], status: 'done', fileCount: 0 }))).map((s) => ({
+          ...s,
+          status: 'done' as const,
+        }))
+      : STEPS.map((key) => ({ key, title: STEP_TITLE[key], status: 'done', fileCount: 0 })),
+    fileCount: files.size,
+    conflicts: prev.conflicts,
+    warnings: [],
+    updatedAt: nowMs(),
+  };
+  const runtime: BuildRuntime = { state, files, owners };
+  builds.set(projectId, runtime);
+
+  const ctrl = new AbortController();
+  controllers.set(projectId, ctrl);
+  queueMicrotask(async () => {
+    try {
+      const cfg = getRouterConfig();
+      const jobType: JobType = 'compile_code';
+      const fileList = [...files.keys()].join('\n');
+      // ponytail: kirim isi file dibatasi 14k char; jika build besar, naikkan budget / kirim per-file
+      const fileBodies = [...files.entries()]
+        .map(([p, content]) => `--- FILE: ${p} ---\n${content}`)
+        .join('\n\n')
+        .slice(0, 14000);
+      const { clean } = await runChatWithContinue(cfg, {
+        model: pickModelForJob(jobType, cfg),
+        messages: [
+          {
+            role: 'system',
+            content: `${composeSystemPrompt(jobType, projectId)}\n\nYou are now in WARNING-FIX mode. You receive validation warnings from a previous build plus the current file contents. Return ONLY the files that must change.`,
+          },
+          {
+            role: 'user',
+            content: [
+              `Project: ${project.name}`,
+              `Preset: ${preset}`,
+              spec ? `Spec digest:\n${specDigest(spec, 2400)}` : '',
+              `WARNINGS TO FIX:\n${prev.warnings.map((w) => `- ${w}`).join('\n')}`,
+              `Current files:\n${fileList}\n\n${fileBodies}`,
+              'Return JSON: {"files":[{"path":"...","content":"full updated file content"}]} — only include files you changed. Do not create new paths; update existing files only.',
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
+          },
+        ],
+        responseJson: true,
+        maxTokens: Math.max(12288, cfg.maxTokens),
+        signal: ctrl.signal,
+      });
+
+      let parsed: { files?: unknown } = {};
+      try {
+        parsed = extractJson<{ files?: unknown }>(clean);
+      } catch {
+        throw new Error('Output perbaikan warning bukan JSON valid (kemungkinan terpotong).');
+      }
+      const { files: patched, dropped } = parseFiles(parsed.files);
+      let applied = 0;
+      for (const f of patched) {
+        if (!files.has(f.path)) continue; // warning-fix hanya patch file yang sudah ada
+        files.set(f.path, f.content);
+        applied++;
+      }
+      if (dropped > 0) state.warnings.push(`${dropped} file hasil perbaikan tidak valid dilewati`);
+      if (!applied) state.warnings.push('AI tidak mengubah file apa pun untuk warning ini');
+
+      state.warnings = [...new Set(state.warnings)];
+      if (spec) validateFiles(runtime, profile, spec);
+      state.warnings = [...new Set(state.warnings)];
+
+      const compiled: CompiledFile[] = [...files.entries()].map(([filePath, content]) => ({ path: filePath, content }));
+      const jobId = crypto.randomUUID();
+      db.insert(aiJobs)
+        .values({
+          id: jobId,
+          projectId,
+          jobType: 'build_app',
+          status: 'completed',
+          streamBuffer: '',
+          resultJson: JSON.stringify({
+            preset,
+            spec,
+            steps: state.steps,
+            files: compiled,
+            conflicts: state.conflicts,
+            warnings: state.warnings,
+            fileCount: compiled.length,
+          }),
+          modelUsed: 'app-builder-warning-fix',
+          createdAt: nowMs(),
+          updatedAt: nowMs(),
+        })
+        .run();
+
+      state.jobId = jobId;
+      state.fileCount = compiled.length;
+      state.status = 'completed';
+      state.currentStep = `Selesai — ${applied} file diperbaiki, ${compiled.length} file`;
+      state.updatedAt = nowMs();
+    } catch (err) {
+      state.status = ctrl.signal.aborted ? 'cancelled' : 'failed';
+      state.error = ctrl.signal.aborted ? 'Dibatalkan' : String((err as Error)?.message || err).slice(0, 600);
+      state.currentStep = state.status === 'cancelled' ? 'Dibatalkan' : 'Gagal';
+      state.updatedAt = nowMs();
+    } finally {
+      if (controllers.get(projectId) === ctrl) controllers.delete(projectId);
+    }
+  });
   return state;
 }
 
@@ -376,13 +531,53 @@ function isOwnedBy(filePath: string, prefixes: string[]): boolean {
   return prefixes.some((p) => (p.endsWith('/') ? filePath.startsWith(p) : filePath === p));
 }
 
-function mergeFiles(runtime: BuildRuntime, stepKey: StepKey, ownedPrefixes: string[], files: CompiledFile[]): void {
+function maxOwnedPrefixLen(filePath: string, prefixes: string[]): number {
+  let best = -1;
+  for (const p of prefixes) {
+    const hit = p.endsWith('/') ? filePath.startsWith(p) : filePath === p;
+    if (hit && p.length > best) best = p.length;
+  }
+  return best;
+}
+
+/** A stage may write a path only if no other stage owns it via a strictly longer (nested) prefix. */
+function isOwnedByStage(filePath: string, ownership: Record<StepKey, string[]>, stepKey: StepKey): boolean {
+  const mine = maxOwnedPrefixLen(filePath, ownership[stepKey]);
+  if (mine < 0) return false;
+  for (const k of STEPS) {
+    if (k !== stepKey && maxOwnedPrefixLen(filePath, ownership[k]) > mine) return false;
+  }
+  return true;
+}
+
+/** Unique owner stage by longest prefix (null when two stages tie on the same prefix, e.g. Supabase). */
+function exclusiveOwner(filePath: string, ownership: Record<StepKey, string[]>): StepKey | null {
+  let best = -1;
+  let owner: StepKey | null = null;
+  for (const k of STEPS) {
+    const len = maxOwnedPrefixLen(filePath, ownership[k]);
+    if (len > best) {
+      best = len;
+      owner = k;
+    } else if (len === best && len >= 0) {
+      owner = null;
+    }
+  }
+  return owner;
+}
+
+function mergeFiles(
+  runtime: BuildRuntime,
+  stepKey: StepKey,
+  ownership: Record<StepKey, string[]>,
+  files: CompiledFile[],
+): void {
   for (const file of files) {
     if (runtime.files.size >= MAX_FILES) {
       runtime.state.warnings.push(`Batas ${MAX_FILES} file tercapai, sisanya dilewati`);
       break;
     }
-    const inOwnScope = isOwnedBy(file.path, ownedPrefixes);
+    const inOwnScope = isOwnedByStage(file.path, ownership, stepKey);
     if (!inOwnScope && runtime.state.warnings.length < 60) {
       runtime.state.warnings.push(`File di luar kepemilikan tahap ${STEP_TITLE[stepKey]}: ${file.path}`);
     }
@@ -399,16 +594,18 @@ function mergeFiles(runtime: BuildRuntime, stepKey: StepKey, ownedPrefixes: stri
   }
 }
 
-function summarizeFilesForPrompt(files: Map<string, string>, prefixes: string[], budget = 6000): string {
-  const matched = [...files.entries()].filter(([p]) => isOwnedBy(p, prefixes));
+function summarizeFilesForPrompt(
+  files: Map<string, string>,
+  ownership: Record<StepKey, string[]>,
+  stepKey: StepKey,
+  budget = 6000,
+): string {
+  const matched = [...files.entries()].filter(([p]) => isOwnedByStage(p, ownership, stepKey));
   if (!matched.length) return '(none)';
   const chunks: string[] = [];
   let used = 0;
   for (const [filePath, content] of matched) {
-    if (used >= budget) {
-      chunks.push(`// ... ${filePath} (dipotong karena batas konteks)`);
-      continue;
-    }
+    if (used >= budget) break;
     const remain = budget - used;
     const body = content.length > remain ? `${content.slice(0, remain)}\n// ...(truncated)` : content;
     const block = `// FILE: ${filePath}\n${body}`;
@@ -440,9 +637,17 @@ function envVarsUsed(files: Iterable<[string, string]>): Set<string> {
   return used;
 }
 
-function endpointCoverage(files: Map<string, string>, endpoints: AppSpec['endpoints'], apiPrefixes: string[]): string[] {
+function endpointCoverage(
+  files: Map<string, string>,
+  endpoints: AppSpec['endpoints'],
+  ownership: Record<StepKey, string[]>,
+): string[] {
   const corpus = [...files.entries()]
-    .filter(([p]) => isOwnedBy(p, apiPrefixes) || /^(server|api|app\/api|routes|backend|cmd|internal|supabase\/functions)\//.test(p))
+    .filter(
+      ([p]) =>
+        isOwnedByStage(p, ownership, 'api') ||
+        /^(server|api|app\/api|routes|backend|cmd|internal|supabase\/functions)\//.test(p),
+    )
     .map(([, c]) => c)
     .join('\n');
   if (!corpus) return [];
@@ -500,7 +705,7 @@ function validateFiles(runtime: BuildRuntime, profile: StackProfile, spec: AppSp
   }
 
   // Endpoint coverage: spec endpoints must appear in the API layer.
-  const missingEndpoints = endpointCoverage(runtime.files, spec.endpoints, profile.ownership.api);
+  const missingEndpoints = endpointCoverage(runtime.files, spec.endpoints, profile.ownership);
   if (missingEndpoints.length) {
     warn(
       `${missingEndpoints.length} endpoint spec tidak ditemukan di kode API: ${missingEndpoints.slice(0, 5).join(', ')}`,
@@ -529,6 +734,7 @@ async function runAppBuild(
   presetId: AppPresetId,
   targetSteps: StepKey[],
   signal: AbortSignal,
+  ctrl: AbortController,
 ): Promise<void> {
   const { state } = runtime;
   const projectId = state.projectId;
@@ -541,7 +747,7 @@ async function runAppBuild(
   try {
     const spec = readProjectSpec(projectId);
     if (!spec) throw new Error('Spec aplikasi belum ada. Jalankan analisis aplikasi (extract_app_spec) dulu.');
-    if (!cfg.baseUrl?.trim() || (!cfg.compilerModel?.trim() && !cfg.designerModel?.trim() && !cfg.fallbackModel?.trim())) {
+    if (!cfg.baseUrl?.trim() || (!cfg.compilerModel?.trim() && !cfg.fallbackModel?.trim())) {
       throw new Error('Konfigurasi AI Router belum lengkap (atur Base URL & model di Pengaturan).');
     }
 
@@ -594,7 +800,7 @@ async function runAppBuild(
           projectName: project?.name || spec.appName,
         });
       } else if (step.key === 'api') {
-        const dbFiles = summarizeFilesForPrompt(runtime.files, profile.ownership.db, 6000);
+        const dbFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'db', 6000);
         userPrompt = APP_API_PROMPT({
           presetId,
           presetBlock,
@@ -605,7 +811,7 @@ async function runAppBuild(
           projectName: project?.name || spec.appName,
         });
       } else if (step.key === 'client') {
-        const apiFiles = summarizeFilesForPrompt(runtime.files, profile.ownership.api, 5000);
+        const apiFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'api', 5000);
         userPrompt = APP_CLIENT_PROMPT({
           presetId,
           presetBlock,
@@ -653,14 +859,14 @@ async function runAppBuild(
       if (dropped > 0) state.warnings.push(`${STEP_TITLE[step.key]}: ${dropped} file tidak valid dilewati`);
       if (!files.length) throw new Error(`Tidak ada file yang dihasilkan untuk ${STEP_TITLE[step.key]}`);
 
-      mergeFiles(runtime, step.key, stepPrefixes, files);
+      mergeFiles(runtime, step.key, profile.ownership, files);
       step.fileCount = files.length;
       step.status = 'done';
       state.fileCount = runtime.files.size;
       state.updatedAt = nowMs();
     }
 
-    if (signal.aborted) {
+    if (signal.aborted || controllers.get(projectId) !== ctrl) {
       state.status = 'cancelled';
       state.currentStep = 'Dibatalkan';
       state.updatedAt = nowMs();
@@ -716,6 +922,6 @@ async function runAppBuild(
     state.currentStep = state.status === 'cancelled' ? 'Dibatalkan' : 'Gagal';
     state.updatedAt = nowMs();
   } finally {
-    controllers.delete(projectId);
+    if (controllers.get(projectId) === ctrl) controllers.delete(projectId);
   }
 }

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Context, MiddlewareHandler, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { asc, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
@@ -17,8 +18,10 @@ export function getInternalLoopbackSecret(): string {
 }
 
 function verifyInternalSecret(candidate: string | undefined): boolean {
-  if (!candidate || candidate.length !== INTERNAL_LOOPBACK_SECRET.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(INTERNAL_LOOPBACK_SECRET));
+  if (!candidate) return false;
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(INTERNAL_LOOPBACK_SECRET);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 export function resolveMcpActor(): AuthUser | null {
@@ -46,11 +49,19 @@ export function extractBearerOrMcpToken(c: Context): string {
 }
 
 export function clientIp(c: Context): string {
-  return (
-    c.req.header('CF-Connecting-IP') ||
-    c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
-    'unknown'
-  );
+  // Forwarding headers are spoofable unless an explicit trusted reverse proxy (e.g. Cloudflare Tunnel) terminates connections.
+  if (process.env.KF_TRUST_PROXY === '1') {
+    const forwarded =
+      c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For')?.split(',')[0]?.trim();
+    if (forwarded) return forwarded;
+  }
+  try {
+    const remote = getConnInfo(c).remote;
+    if (remote?.address) return remote.address;
+  } catch {
+    /* not a Node server context (e.g. in-process tests) */
+  }
+  return 'unknown';
 }
 
 export interface AuthUser { id: string; username: string; role: UserRole }
@@ -96,25 +107,42 @@ export function requireRole<P extends string = any>(...allowed: UserRole[]): Mid
 }
 
 // Sliding-window brute-force limiter: 5 failures / 15 min / IP
-const buckets = new Map<string, number[]>();
+const buckets = new Map<string, { times: number[]; touched: number }>();
+const MAX_LIMIT_KEYS = 5000;
+let limitOps = 0;
+function pruneBuckets(now: number) {
+  if (++limitOps % 200 !== 0 && buckets.size <= MAX_LIMIT_KEYS) return;
+  for (const [key, bucket] of buckets) {
+    if (now - bucket.touched > 15 * 60 * 1000) buckets.delete(key);
+  }
+  while (buckets.size > MAX_LIMIT_KEYS) {
+    const oldest = buckets.keys().next().value;
+    if (oldest === undefined) break;
+    buckets.delete(oldest);
+  }
+}
+
 export function rateLimit(failKey: string) {
   return {
     check(c: Context): Response | null {
       const ip = clientIp(c);
       const now = Date.now();
-      const arr = (buckets.get(`${failKey}:${ip}`) || []).filter((t) => now - t < 15 * 60 * 1000);
+      const key = `${failKey}:${ip}`;
+      const arr = (buckets.get(key)?.times || []).filter((t) => now - t < 15 * 60 * 1000);
       if (arr.length >= 5) {
         const retryAfter = Math.ceil((arr[0] + 15 * 60 * 1000 - now) / 1000);
-        return c.json({ error: 'Too Many Requests' }, 429, { 'Retry-After': String(retryAfter) });
+        return c.json({ error: 'Too Many Requests' }, 429, { 'Retry-After': String(Math.max(1, retryAfter)) });
       }
       return null;
     },
     fail(c: Context) {
       const ip = clientIp(c);
+      const now = Date.now();
       const key = `${failKey}:${ip}`;
-      const arr = (buckets.get(key) || []).filter((t) => Date.now() - t < 15 * 60 * 1000);
-      arr.push(Date.now());
-      buckets.set(key, arr);
+      pruneBuckets(now);
+      const arr = (buckets.get(key)?.times || []).filter((t) => now - t < 15 * 60 * 1000);
+      arr.push(now);
+      buckets.set(key, { times: arr, touched: now });
     },
     reset(c: Context) {
       buckets.delete(`${failKey}:${clientIp(c)}`);

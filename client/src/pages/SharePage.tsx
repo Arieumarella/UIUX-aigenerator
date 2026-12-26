@@ -89,6 +89,10 @@ export default function SharePage() {
 
   const activeScreenId = canvas.activeScreenId || overview.data?.screens?.[0]?.id;
 
+  useEffect(() => {
+    setPendingPin(null);
+  }, [activeScreenId]);
+
   const screenDetail = useQuery({
     queryKey: ['share-screen', token, activeScreenId, pin],
     queryFn: () => api.get<ShareScreenDetail>(`/api/share/${token}/screens/${activeScreenId}${pinParam}`),

@@ -159,6 +159,8 @@ export default function Workspace() {
   useEffect(() => {
     setNavSlugs([]);
     setInspectedEl(null);
+    setPendingPin(null);
+    setDirectEdit(null);
   }, [activeScreen?.id]);
 
   const tokens = useMemo(() => {

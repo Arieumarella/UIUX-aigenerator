@@ -27,34 +27,52 @@ settingsRoutes.get('/router', (c) => {
 });
 
 settingsRoutes.put('/router', requireRole('admin'), async (c) => {
-  const body = await c.req.json<Partial<RouterConfig>>().catch(() => null);
-  if (!body) return c.json({ error: 'Invalid body' }, 400);
+  const body = await c.req.json<Partial<Record<keyof RouterConfig, unknown>>>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
   const current = getRouterConfig();
-  if (!body.apiKey) body.apiKey = current.apiKey;
-  for (const role of JOB_MODEL_ROLES) {
-    if (typeof (body as Record<string, unknown>)[role] !== 'string') return c.json({ error: `Missing ${role}` }, 400);
+  if (body.apiKey !== undefined && typeof body.apiKey !== 'string') {
+    return c.json({ error: 'apiKey harus string' }, 400);
   }
-  if (typeof body.maxTokens !== 'number' || body.maxTokens < 256 || body.maxTokens > 65536) {
+  const apiKeyInput = typeof body.apiKey === 'string' ? body.apiKey : '';
+  const apiKey = apiKeyInput && apiKeyInput !== maskApiKey(current.apiKey) ? apiKeyInput : current.apiKey;
+  if (typeof body.baseUrl !== 'string') return c.json({ error: 'baseUrl required' }, 400);
+  for (const role of JOB_MODEL_ROLES) {
+    if (typeof body[role] !== 'string') return c.json({ error: `Missing ${role}` }, 400);
+  }
+  if (typeof body.maxTokens !== 'number' || !Number.isFinite(body.maxTokens) || body.maxTokens < 256 || body.maxTokens > 65536) {
     return c.json({ error: 'maxTokens 256–65536' }, 400);
   }
-  if (typeof body.temperature !== 'number' || body.temperature < 0 || body.temperature > 2) {
+  if (typeof body.temperature !== 'number' || !Number.isFinite(body.temperature) || body.temperature < 0 || body.temperature > 2) {
     return c.json({ error: 'temperature 0–2' }, 400);
   }
   try {
-    new URL(body.baseUrl!);
+    const parsedUrl = new URL(body.baseUrl);
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return c.json({ error: 'Invalid baseUrl' }, 400);
   } catch {
     return c.json({ error: 'Invalid baseUrl' }, 400);
   }
-  saveRouterConfig(body);
+  const next: Partial<RouterConfig> = {
+    baseUrl: body.baseUrl,
+    apiKey,
+    maxTokens: body.maxTokens,
+    temperature: body.temperature,
+  };
+  for (const role of JOB_MODEL_ROLES) next[role] = body[role] as string;
+  next.visionModel = typeof body.visionModel === 'string' ? body.visionModel : current.visionModel;
+  saveRouterConfig(next);
   return c.json({ ok: true });
 });
 
 settingsRoutes.post('/router/test', requireRole('admin'), async (c) => {
-  const body = await c.req.json<{ model?: string }>().catch(() => ({ model: undefined }));
+  const body = await c.req.json<{ model?: unknown }>().catch(() => null);
+  if (body !== null && body !== undefined && (typeof body !== 'object' || Array.isArray(body))) {
+    return c.json({ error: 'Invalid body' }, 400);
+  }
+  const requestedModel = typeof body?.model === 'string' ? body.model.trim() : '';
   const cfg = getRouterConfig();
   try {
     const models = await fetchModels(cfg);
-    const model = body.model || cfg.designerModel || models[0];
+    const model = requestedModel || cfg.designerModel || models[0];
     if (!model) return c.json({ ok: false, models, error: 'No models available on router' });
     const result = await chatWithFallback(cfg, {
       model,
@@ -74,22 +92,39 @@ settingsRoutes.get('/pricing', (c) => {
 });
 
 settingsRoutes.put('/pricing', requireRole('admin'), async (c) => {
-  const body = await c.req.json<Partial<ModelPricingConfig>>().catch(() => null);
-  if (!body?.default || typeof body.default.inputPer1M !== 'number' || typeof body.default.outputPer1M !== 'number') {
+  const body = await c.req.json<{ default?: unknown; models?: unknown }>().catch(() => null);
+  const def = body && typeof body.default === 'object' && body.default ? (body.default as Record<string, unknown>) : null;
+  if (!def || typeof def.inputPer1M !== 'number' || !Number.isFinite(def.inputPer1M) || typeof def.outputPer1M !== 'number' || !Number.isFinite(def.outputPer1M)) {
     return c.json({ error: 'Invalid pricing config' }, 400);
+  }
+  const models: Record<string, { inputPer1M: number; outputPer1M: number }> = {};
+  if (body?.models !== undefined) {
+    if (!body.models || typeof body.models !== 'object' || Array.isArray(body.models)) {
+      return c.json({ error: 'Invalid pricing models' }, 400);
+    }
+    for (const [name, entry] of Object.entries(body.models as Record<string, unknown>)) {
+      const e = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null;
+      if (!e || typeof e.inputPer1M !== 'number' || !Number.isFinite(e.inputPer1M) || typeof e.outputPer1M !== 'number' || !Number.isFinite(e.outputPer1M)) {
+        return c.json({ error: `Invalid pricing entry: ${name}` }, 400);
+      }
+      models[name] = {
+        inputPer1M: Math.max(0, e.inputPer1M),
+        outputPer1M: Math.max(0, e.outputPer1M),
+      };
+    }
   }
   const next: ModelPricingConfig = {
     default: {
-      inputPer1M: Math.max(0, body.default.inputPer1M),
-      outputPer1M: Math.max(0, body.default.outputPer1M),
+      inputPer1M: Math.max(0, def.inputPer1M),
+      outputPer1M: Math.max(0, def.outputPer1M),
     },
-    models: body.models && typeof body.models === 'object' ? body.models : {},
+    models,
   };
   savePricingConfig(next);
   return c.json({ ok: true, pricing: next });
 });
 
-settingsRoutes.get('/usage', (c) => {
+settingsRoutes.get('/usage', requireRole('admin'), (c) => {
   const pricing = getPricingConfig();
   const calcCost = (model: string | null, pTok: number, cTok: number) => {
     const rate = (model && pricing.models[model]) || pricing.default;
@@ -159,16 +194,24 @@ settingsRoutes.get('/usage', (c) => {
   return c.json({ byModel, byProject, totals, pricing });
 });
 
+function safeKeepDays(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : 30;
+  if (!Number.isFinite(n)) return 30;
+  return Math.min(3650, Math.max(0, Math.floor(n)));
+}
+
 settingsRoutes.get('/maintenance', requireRole('admin'), (c) => {
-  const keepDays = Number(c.req.query('keepDays') ?? 30);
-  return c.json(getDbMaintenanceStats(Number.isFinite(keepDays) ? keepDays : 30));
+  return c.json(getDbMaintenanceStats(safeKeepDays(c.req.query('keepDays'))));
 });
 
 settingsRoutes.post('/maintenance/prune', requireRole('admin'), async (c) => {
   const body = await c.req
-    .json<{ keepDays?: number; vacuum?: boolean; clearAllExports?: boolean }>()
-    .catch(() => ({}) as { keepDays?: number; vacuum?: boolean; clearAllExports?: boolean });
-  const keepDays = typeof body?.keepDays === 'number' ? body.keepDays : 30;
+    .json<{ keepDays?: unknown; vacuum?: unknown; clearAllExports?: unknown }>()
+    .catch(() => null);
+  if (body !== null && body !== undefined && (typeof body !== 'object' || Array.isArray(body))) {
+    return c.json({ error: 'Invalid body' }, 400);
+  }
+  const keepDays = safeKeepDays(body?.keepDays);
   const result = pruneOldJobs(keepDays, {
     vacuum: Boolean(body?.vacuum),
     clearAllExports: Boolean(body?.clearAllExports),
@@ -192,11 +235,17 @@ settingsRoutes.get('/mcp-token', requireRole('admin'), (c) => {
 });
 
 settingsRoutes.post('/mcp-token', requireRole('admin'), (c) => {
+  if (getMcpTokenInfo().source === 'env') {
+    return c.json({ error: 'Token dikontrol lewat env KF_MCP_TOKEN; hapus env tersebut untuk mengelola token di database' }, 409);
+  }
   const token = rotateMcpToken();
   return c.json({ ok: true, token });
 });
 
 settingsRoutes.delete('/mcp-token', requireRole('admin'), (c) => {
+  if (getMcpTokenInfo().source === 'env') {
+    return c.json({ error: 'Token dikontrol lewat env KF_MCP_TOKEN; hapus env tersebut untuk mencabut akses' }, 409);
+  }
   revokeMcpToken();
   return c.json({ ok: true });
 });

@@ -80,7 +80,7 @@ const mcpTool = async (name: string, args: Record<string, unknown> = {}) => {
 // 3. Handshake, tools, resources & prompts
 const init = await mcpCall('initialize', { protocolVersion: '2025-03-26', clientInfo: { name: 'hermes-test', version: '1.0' } });
 assert.equal(init.protocolVersion, '2025-03-26');
-assert.equal(init.serverInfo.name, 'kanvasforge-mcp');
+assert.equal(init.serverInfo.name, 'Kodingin-mcp');
 
 const notifRes = await app.fetch(
   new Request('http://127.0.0.1:3000/mcp', {
@@ -109,11 +109,11 @@ for (const reqTool of [
   assert.ok(toolNames.has(reqTool), `missing tool ${reqTool}`);
 }
 
-const catRead = await mcpCall('resources/read', { uri: 'kanvasforge://catalogs' });
+const catRead = await mcpCall('resources/read', { uri: 'kodingin://catalogs' });
 assert.ok(catRead.contents[0].text.includes('PostgreSQL 16'));
 
 const promptGet = await mcpCall('prompts/get', {
-  name: 'kanvasforge-fullstack-workflow',
+  name: 'kodingin-fullstack-workflow',
   arguments: { idea: 'POS Kasir Toko' },
 });
 assert.ok(promptGet.messages[0].content.text.includes('POS Kasir Toko'));
@@ -189,7 +189,7 @@ const shareCreated = await mcpTool('kf_manage_share_link', {
 });
 assert.ok(shareCreated.shareUrl.includes(`/share/${shareCreated.token}`));
 
-const resProj = await mcpCall('resources/read', { uri: `kanvasforge://projects/${created.projectId}` });
+const resProj = await mcpCall('resources/read', { uri: `kodingin://projects/${created.projectId}` });
 assert.ok(resProj.contents[0].text.includes('Toko Hermes'));
 
 // 5. Revoke MCP token disables DB token auth
@@ -226,7 +226,7 @@ await new Promise<void>((resolve, reject) => {
         const r1 = JSON.parse(lines[0]);
         const r2 = JSON.parse(lines[1]);
         assert.equal(r1.id, 101);
-        assert.equal(r1.result.serverInfo.name, 'kanvasforge-mcp');
+        assert.equal(r1.result.serverInfo.name, 'Kodingin-mcp');
         assert.equal(r2.id, 102);
         assert.ok(r2.result.structuredContent.fullstack.frontends.length >= 15);
         resolve();

@@ -35,7 +35,12 @@ const DEFAULT_PRICING: ModelPricingConfig = {
 
 export function getSetting<T>(key: string): T | null {
   const row = db.select().from(settings).where(eq(settings.key, key)).get();
-  return row ? (JSON.parse(row.valueJson) as T) : null;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.valueJson) as T;
+  } catch {
+    return null;
+  }
 }
 
 export function setSetting(key: string, value: unknown) {
@@ -47,22 +52,40 @@ export function setSetting(key: string, value: unknown) {
 
 export function getRouterConfig(): RouterConfig {
   const saved = getSetting<Partial<RouterConfig>>('router_config');
-  const merged = { ...DEFAULT_ROUTER, ...(saved || {}) };
-  merged.apiKey = decryptSecret(merged.apiKey || '');
+  const merged = { ...DEFAULT_ROUTER, ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}) };
+  merged.apiKey = decryptSecret(typeof merged.apiKey === 'string' ? merged.apiKey : '');
   return merged;
 }
 
 export function saveRouterConfig(cfg: Partial<RouterConfig>) {
   const next = { ...DEFAULT_ROUTER, ...cfg };
-  next.apiKey = encryptSecret(next.apiKey || '');
+  next.apiKey = encryptSecret(typeof next.apiKey === 'string' ? next.apiKey : '');
   setSetting('router_config', next);
+}
+
+function finiteRate(n: unknown, fallback: number): number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 export function getPricingConfig(): ModelPricingConfig {
   const saved = getSetting<Partial<ModelPricingConfig>>('pricing_config');
+  const rawDefault = (saved && typeof saved.default === 'object' && saved.default ? saved.default : {}) as Partial<ModelPricingEntry>;
+  const models: Record<string, ModelPricingEntry> = {};
+  if (saved?.models && typeof saved.models === 'object' && !Array.isArray(saved.models)) {
+    for (const [name, entry] of Object.entries(saved.models)) {
+      if (!entry || typeof entry !== 'object') continue;
+      models[name] = {
+        inputPer1M: finiteRate((entry as ModelPricingEntry).inputPer1M, DEFAULT_PRICING.default.inputPer1M),
+        outputPer1M: finiteRate((entry as ModelPricingEntry).outputPer1M, DEFAULT_PRICING.default.outputPer1M),
+      };
+    }
+  }
   return {
-    default: { ...DEFAULT_PRICING.default, ...(saved?.default || {}) },
-    models: { ...(saved?.models || {}) },
+    default: {
+      inputPer1M: finiteRate(rawDefault.inputPer1M, DEFAULT_PRICING.default.inputPer1M),
+      outputPer1M: finiteRate(rawDefault.outputPer1M, DEFAULT_PRICING.default.outputPer1M),
+    },
+    models,
   };
 }
 
@@ -71,14 +94,16 @@ export function savePricingConfig(cfg: ModelPricingConfig) {
 }
 
 export function maskApiKey(key: string): string {
-  if (!key) return '';
+  if (!key || typeof key !== 'string') return '';
   if (key.length <= 8) return 'sk-****';
   return `sk-...${key.slice(-4)}`;
 }
 
 function safeEqualText(a: string, b: string): boolean {
-  if (!a || !b || a.length !== b.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  if (!a || !b) return false;
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
 }
 
 export function getMcpTokenInfo(): {

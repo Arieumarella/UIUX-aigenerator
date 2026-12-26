@@ -7,6 +7,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import {
   APP_BUILD_STEPS,
   cancelAppBuild,
+  startAppWarningFix,
   getAppBuild,
   getAppBuildFiles,
   startAppBuild,
@@ -15,7 +16,7 @@ import {
   type AppStepKey,
 } from '../services/appBuilder.js';
 import { normalizeAppSpec, readProjectSpec } from '../services/appSpec.js';
-import { APP_PRESETS, isAppPresetId } from '../../shared/appPresets.js';
+import { APP_PRESETS, isAppPresetId, presetToFullstackConfig } from '../../shared/appPresets.js';
 import type { ScreenPlanItem } from '../../shared/types.js';
 
 export const appRoutes = new Hono();
@@ -99,34 +100,28 @@ appRoutes.post('/:projectId/build', requireRole('admin', 'editor'), async (c) =>
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
 
-  const body = await c.req
-    .json<{ presetId?: string; spec?: unknown; appConfig?: Record<string, unknown> }>()
-    .catch(() => ({}) as { presetId?: string; spec?: unknown; appConfig?: Record<string, unknown> });
-  const presetId = isAppPresetId(body?.presetId) ? body.presetId : project.appStackPreset;
-
-  if (body?.appConfig && typeof body.appConfig === 'object') {
-    db.update(projects)
-      .set({
-        appConfigJson: JSON.stringify(body.appConfig),
-        appStackPreset: presetId,
-        projectType: 'fullstack',
-        updatedAt: nowMs(),
-      })
-      .where(eq(projects.id, projectId))
-      .run();
+  const rawBody = await c.req.json<unknown>().catch(() => null);
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return c.json({ error: 'Invalid body' }, 400);
   }
+  const body = rawBody as { presetId?: unknown; spec?: unknown; appConfig?: unknown };
+  if (
+    body.appConfig !== undefined &&
+    (typeof body.appConfig !== 'object' || body.appConfig === null || Array.isArray(body.appConfig))
+  ) {
+    return c.json({ error: 'appConfig harus object' }, 400);
+  }
+  const presetId = isAppPresetId(body.presetId) ? body.presetId : project.appStackPreset;
 
-  if (body?.spec) {
+  let specToSave: ReturnType<typeof normalizeAppSpec>['spec'] = null;
+  if (body.spec !== undefined) {
     const { spec, errors } = normalizeAppSpec(body.spec, {
       presetId,
       appName: project.name,
       description: project.description || '',
     });
     if (!spec) return c.json({ error: errors.join('; ') || 'Spec tidak valid' }, 400);
-    db.update(projects)
-      .set({ appSpecJson: JSON.stringify(spec), appStackPreset: spec.preset, updatedAt: nowMs() })
-      .where(eq(projects.id, projectId))
-      .run();
+    specToSave = spec;
   } else if (!readProjectSpec(projectId)) {
     return c.json({ error: 'Spec aplikasi belum ada. Jalankan analisis aplikasi dulu.' }, 400);
   }
@@ -135,8 +130,44 @@ appRoutes.post('/:projectId/build', requireRole('admin', 'editor'), async (c) =>
     return c.json({ error: 'Build aplikasi masih berjalan' }, 409);
   }
 
+  const patch: Record<string, unknown> = {};
+  const hasAppConfig = body.appConfig && typeof body.appConfig === 'object';
+  if (hasAppConfig) {
+    patch.appConfigJson = JSON.stringify(body.appConfig);
+    patch.projectType = 'fullstack';
+  }
+  if (specToSave) {
+    patch.appSpecJson = JSON.stringify(specToSave);
+    patch.appStackPreset = specToSave.preset;
+    if (specToSave.preset !== project.appStackPreset && !hasAppConfig) {
+      patch.appConfigJson = JSON.stringify(presetToFullstackConfig(specToSave.preset));
+    }
+  } else if (isAppPresetId(body.presetId) && body.presetId !== project.appStackPreset) {
+    patch.appStackPreset = body.presetId;
+    if (!hasAppConfig) patch.appConfigJson = JSON.stringify(presetToFullstackConfig(body.presetId));
+  }
+  if (Object.keys(patch).length) {
+    db.update(projects)
+      .set({ ...patch, updatedAt: nowMs() })
+      .where(eq(projects.id, projectId))
+      .run();
+  }
+
   try {
     const state = startAppBuild(projectId, presetId);
+    return c.json({ ok: true, state });
+  } catch (err) {
+    return c.json({ error: String((err as Error)?.message || err) }, 400);
+  }
+});
+
+appRoutes.post('/:projectId/fix-warnings', requireRole('admin', 'editor'), (c) => {
+  const projectId = c.req.param('projectId')!;
+  if (!db.select().from(projects).where(eq(projects.id, projectId)).get()) {
+    return c.json({ error: 'Not found' }, 404);
+  }
+  try {
+    const state = startAppWarningFix(projectId);
     return c.json({ ok: true, state });
   } catch (err) {
     return c.json({ error: String((err as Error)?.message || err) }, 400);
@@ -183,15 +214,25 @@ appRoutes.post('/:projectId/sync-screens', requireRole('admin', 'editor'), async
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Not found' }, 404);
 
-  const body = await c.req.json<{ spec?: unknown }>().catch(() => ({}) as { spec?: unknown });
+  const rawBody = await c.req.json<unknown>().catch(() => null);
+  if (rawBody !== null && rawBody !== undefined && (typeof rawBody !== 'object' || Array.isArray(rawBody))) {
+    return c.json({ error: 'Invalid body' }, 400);
+  }
+  const body = (rawBody || {}) as { spec?: unknown };
   let spec = readProjectSpec(projectId);
-  if (body?.spec) {
+  let specUpdated: typeof spec = null;
+  if (body.spec !== undefined) {
     const res = normalizeAppSpec(body.spec, {
       presetId: project.appStackPreset,
       appName: project.name,
       description: project.description || '',
     });
-    if (res.spec) spec = res.spec;
+    if (res.spec) {
+      spec = res.spec;
+      specUpdated = res.spec;
+    } else {
+      return c.json({ error: res.errors.join('; ') || 'Spec tidak valid' }, 400);
+    }
   }
   if (!spec?.pages?.length) {
     return c.json({ error: 'Spec belum memiliki daftar halaman' }, 400);
@@ -204,7 +245,7 @@ appRoutes.post('/:projectId/sync-screens', requireRole('admin', 'editor'), async
     .orderBy(asc(screens.orderIndex))
     .all();
   const slugSet = new Set(existing.map((s) => s.slug));
-  let order = existing.length;
+  let order = existing.reduce((max, s) => Math.max(max, s.orderIndex ?? -1), -1) + 1;
   const added: { id: string; slug: string; title: string }[] = [];
 
   for (const page of spec.pages) {
@@ -226,6 +267,13 @@ appRoutes.post('/:projectId/sync-screens', requireRole('admin', 'editor'), async
       })
       .run();
     added.push({ id, slug: page.slug, title: page.title });
+  }
+
+  if (specUpdated) {
+    db.update(projects)
+      .set({ appSpecJson: JSON.stringify(specUpdated), updatedAt: nowMs() })
+      .where(eq(projects.id, projectId))
+      .run();
   }
 
   if (added.length) {

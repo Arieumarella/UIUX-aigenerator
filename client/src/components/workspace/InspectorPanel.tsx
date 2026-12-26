@@ -68,7 +68,7 @@ async function downloadPrototypeZipFile(projectId: string, projectName: string) 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'kanvasforge'}-prototype.zip`;
+  a.download = `${projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'kodingin'}-prototype.zip`;
   a.click();
   URL.revokeObjectURL(url);
   toast.success('Prototype interaktif ZIP (0 token) diunduh');
@@ -944,7 +944,7 @@ function ExportButton({ jobId, projectName }: { jobId: string; projectName?: str
       const res = await api.post<{ url: string }>('/api/ai/export-zip', { jobId });
       const a = document.createElement('a');
       a.href = res.url;
-      a.download = `${projectName || 'kanvasforge'}-export.zip`;
+      a.download = `${projectName || 'kodingin'}-export.zip`;
       a.click();
       toast.success('ZIP kode berhasil diunduh');
     } catch (e) {

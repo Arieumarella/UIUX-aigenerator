@@ -138,10 +138,16 @@ export function detectProjectStackTags(project: {
   const orm = `${cfg.orm || ''}`.toLowerCase();
   const all = `${fe} ${be} ${dbText} ${orm}`;
 
-  if (!fe || fe.includes('tailwind') || ['html', 'react', 'vue', 'svelte'].includes(project.targetStack || '')) {
+  const hasBootstrap = /\bbootstrap\b/.test(fe);
+  if (hasBootstrap) {
+    tags.add('stack:bootstrap');
+  } else if (
+    !fe ||
+    fe.includes('tailwind') ||
+    ['html', 'react', 'vue', 'svelte'].includes(project.targetStack || '')
+  ) {
     tags.add('stack:tailwind');
   }
-  if (/\bbootstrap\b/.test(fe)) tags.add('stack:bootstrap');
   if (project.targetStack === 'react' || /\b(react|next\.js|remix)\b/.test(fe)) tags.add('stack:react');
   if (/\bnext\.js\b/.test(fe) || /\bnext\.js\b/.test(be)) tags.add('stack:nextjs');
   if (project.targetStack === 'vue' || /\b(vue|nuxt)\b/.test(fe)) tags.add('stack:vue');
@@ -166,7 +172,7 @@ export function detectProjectStackTags(project: {
   if (/\b(rails|ruby|elixir|phoenix|activerecord|ecto)\b/.test(all)) tags.add('stack:ruby-elixir');
   if (/\bsupabase\b/.test(all)) tags.add('stack:supabase');
 
-  if (/\b(postgres|postgresql|cockroach|supabase)\b/.test(dbText)) tags.add('stack:postgres');
+  if (/\b(postgres|postgresql|cockroach|supabase|pg)\b/.test(dbText)) tags.add('stack:postgres');
   if (/\b(mysql|mariadb)\b/.test(dbText)) tags.add('stack:mysql');
   if (/\b(sqlite|libsql|turso|pocketbase)\b/.test(all)) tags.add('stack:sqlite');
   if (/\b(mongo|mongodb|mongoose|beanie|firestore)\b/.test(all)) tags.add('stack:mongodb');
@@ -177,6 +183,24 @@ export function detectProjectStackTags(project: {
 
 // App-builder scopes must survive fast mode: a trimmed design prompt must not lose backend rules.
 const FAST_MODE_EXEMPT_SCOPES = new Set(['spec', 'db', 'api', 'client', 'infra']);
+
+function parseJsonArray(raw: string | null | undefined, fallback: string[] = []): string[] {
+  try {
+    const parsed = JSON.parse(raw || 'null');
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
 
 function pickActiveSkills(
   scopes: string[],
@@ -191,7 +215,7 @@ function pickActiveSkills(
     .orderBy(asc(skills.sortOrder))
     .all()
     .filter((s) => !disabled.has(s.id))
-    .filter((s) => (JSON.parse(s.taskScopesJson) as string[]).some((sc) => scopes.includes(sc)))
+    .filter((s) => parseJsonArray(s.taskScopesJson, []).some((sc) => scopes.includes(sc)))
     .filter((s) => {
       let tags: string[] = ['always'];
       try {
@@ -204,7 +228,7 @@ function pickActiveSkills(
       if (!matchesContext) return false;
       if (!fastMode) return true;
       const isSpecialist = !tags.includes('always');
-      const scopesOfSkill = JSON.parse(s.taskScopesJson) as string[];
+      const scopesOfSkill = parseJsonArray(s.taskScopesJson, []);
       const isAppBuilderSkill = scopesOfSkill.some((sc) => FAST_MODE_EXEMPT_SCOPES.has(sc));
       return s.isSystem === 0 || FAST_MODE_SKILL_IDS.has(s.id) || isSpecialist || isAppBuilderSkill;
     });
@@ -225,7 +249,7 @@ export function composeSystemPrompt(
   },
 ): string {
   const scopes = SCOPE_MAP[jobType] || ['generate'];
-  const parts: string[] = [`You are the KanvasForge ${ROLE_NAME[jobType] || 'AI Design'} Agent.`];
+  const parts: string[] = [`You are the Kodingin ${ROLE_NAME[jobType] || 'AI Design'} Agent.`];
   const disabled = new Set<string>();
   const dnaCap = extra?.fastMode ? 2500 : 5000;
 
@@ -265,13 +289,13 @@ export function composeSystemPrompt(
         }
         parts.push(groupLines.join('\n\n'));
       }
-      const tokens = JSON.parse(project.designTokensJson || '{}');
+      const tokens = parseJsonObject(project.designTokensJson);
       if (Object.keys(tokens).length) {
         parts.push(`## Design Tokens\n${JSON.stringify(tokens)}`);
       }
       if (extra?.screenContext) parts.push(`## Context\n${extra.screenContext}`);
       if (extra?.assetManifest) parts.push(`## Asset Manifest\n${extra.assetManifest}`);
-      for (const id of JSON.parse(project.disabledSkillIdsJson || '[]') as string[]) {
+      for (const id of parseJsonArray(project.disabledSkillIdsJson, [])) {
         disabled.add(id);
       }
     }

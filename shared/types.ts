@@ -1,4 +1,4 @@
-// KanvasForge shared types
+// Kodingin shared types
 export type Platform = 'web' | 'mobile' | 'desktop' | 'responsive';
 export type TargetStack = 'html' | 'react' | 'vue' | 'svelte';
 export type ProjectType = 'uiux' | 'fullstack';
@@ -123,7 +123,8 @@ export type BridgeToHost =
   | { type: 'KF_RUNTIME_ERROR'; message: string; line?: number }
   | { type: 'KF_LINT_RESULT'; issues: LintIssue[] }
   | { type: 'KF_NAV_LINKS'; slugs: string[] }
-  | { type: 'KF_READY' };
+  | { type: 'KF_READY' }
+  | { type: 'KF_HEIGHT'; height: number };
 
 export type HostToBridge =
   | { type: 'KF_SET_MODE'; mode: 'preview' | 'annotate' | 'direct-edit' | 'inspect' }

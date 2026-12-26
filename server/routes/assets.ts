@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { ALLOWED_IMAGE_MIME, MAX_UPLOAD_BYTES, ASSET_TYPES } from '../../shared/constants.js';
 import type { AssetType } from '../../shared/types.js';
+import { isStr } from '../lib/validate.js';
 
 export const assetsRoutes = new Hono();
 assetsRoutes.use('*', requireAuth);
@@ -25,9 +26,10 @@ assetsRoutes.post('/:projectId', requireRole('admin', 'editor'), async (c) => {
   const projectId = c.req.param('projectId')!;
   const project = db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).get();
   if (!project) return c.json({ error: 'Project not found' }, 404);
-  const form = await c.req.formData();
-  const file = form.get('file') as File | null;
-  if (!file) return c.json({ error: 'file required' }, 400);
+  const form = await c.req.formData().catch(() => null);
+  if (!form) return c.json({ error: 'Multipart form-data required' }, 400);
+  const file = form.get('file');
+  if (!file || typeof file === 'string') return c.json({ error: 'file required' }, 400);
   if (!ALLOWED_IMAGE_MIME.includes(file.type as (typeof ALLOWED_IMAGE_MIME)[number])) {
     return c.json({ error: `Unsupported type: ${file.type}` }, 400);
   }
@@ -54,22 +56,26 @@ assetsRoutes.post('/:projectId', requireRole('admin', 'editor'), async (c) => {
 assetsRoutes.get('/:projectId/:id', (c) => {
   const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id'))).get();
   if (!asset || asset.projectId !== c.req.param('projectId')) return c.json({ error: 'Not found' }, 404);
-  const fp = path.join(UPLOADS_DIR, asset.projectId, asset.filename);
-  if (!fs.existsSync(fp)) return c.json({ error: 'File missing' }, 404);
+  const fp = safeAssetPath(asset.projectId, asset.filename);
+  if (!fp || !fs.existsSync(fp)) return c.json({ error: 'File missing' }, 404);
   const ext = path.extname(asset.filename).toLowerCase();
   const immutable = ext === '.svg' ? false : true; // svg may be edited? keep simple
   c.header('Content-Type', asset.mimeType);
   c.header('Cache-Control', immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
+  if (asset.mimeType === 'image/svg+xml') c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
   return c.body(fs.readFileSync(fp));
 });
 
 assetsRoutes.put('/:projectId/:id', requireRole('admin', 'editor'), async (c) => {
   const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id')!)).get();
   if (!asset || asset.projectId !== c.req.param('projectId')!) return c.json({ error: 'Not found' }, 404);
-  const body = await c.req.json<{ label?: string; usageNote?: string }>().catch(() => null);
+  const body = await c.req.json<{ label?: unknown; usageNote?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  const label = body.label !== undefined && body.label !== null && isStr(body.label) ? body.label.trim() : undefined;
+  const usageNote = body.usageNote !== undefined && body.usageNote !== null && isStr(body.usageNote) ? body.usageNote.trim() : undefined;
   db.update(assets).set({
-    label: body?.label !== undefined ? body.label.trim() : asset.label,
-    usageNote: body?.usageNote !== undefined ? body.usageNote.trim() : asset.usageNote,
+    label: label !== undefined ? label : asset.label,
+    usageNote: usageNote !== undefined ? usageNote : asset.usageNote,
   }).where(eq(assets.id, asset.id)).run();
   return c.json({ ok: true });
 });
@@ -78,9 +84,19 @@ assetsRoutes.delete('/:projectId/:id', requireRole('admin', 'editor'), (c) => {
   const asset = db.select().from(assets).where(eq(assets.id, c.req.param('id')!)).get();
   if (!asset || asset.projectId !== c.req.param('projectId')!) return c.json({ error: 'Not found' }, 404);
   db.delete(assets).where(eq(assets.id, asset.id)).run();
-  try { fs.unlinkSync(path.join(UPLOADS_DIR, asset.projectId, asset.filename)); } catch { /* */ }
+  try {
+    const fp = safeAssetPath(asset.projectId, asset.filename);
+    if (fp) fs.unlinkSync(fp);
+  } catch { /* */ }
   return c.json({ ok: true });
 });
+
+/** Resolve an asset path and reject anything escaping the uploads directory. */
+export function safeAssetPath(projectId: string, filename: string): string | null {
+  const root = path.resolve(UPLOADS_DIR);
+  const fp = path.resolve(root, projectId, filename);
+  return fp.startsWith(root + path.sep) ? fp : null;
+}
 
 function sanitize(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'asset';

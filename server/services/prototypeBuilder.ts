@@ -30,7 +30,9 @@ interface ProtoAsset {
 function rewriteAssets(html: string, projectId: string, assets: ProtoAsset[], prefix: string): string {
   let out = html;
   for (const a of assets) {
-    out = out.split(`/api/assets/${projectId}/${a.id}`).join(`${prefix}${a.filename}`);
+    const safeName = path.posix.basename(String(a.filename || '').replace(/\\/g, '/'));
+    if (!safeName) continue;
+    out = out.split(`/api/assets/${projectId}/${a.id}`).join(`${prefix}${safeName}`);
   }
   return out;
 }
@@ -106,7 +108,7 @@ function buildPlayerHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(project.name)} — Clickable Prototype (KanvasForge)</title>
+  <title>${escapeHtml(project.name)} — Clickable Prototype (Kodingin)</title>
   <style>
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; font-family: Inter, system-ui, -apple-system, sans-serif; background: #09090b; color: #f4f4f5; }
@@ -282,17 +284,27 @@ function buildPlayerHtml(
 </html>`;
 }
 
+function safeTokenKey(k: string): string {
+  const clean = k.trim();
+  return clean.startsWith('--') ? clean : `--${clean.replace(/^[-]+/, '')}`;
+}
+
 export async function buildPrototypeZip(
   project: ProtoProject,
   screenRows: ProtoScreen[],
   assetRows: ProtoAsset[],
   uploadsDir: string,
 ): Promise<Buffer> {
-  let tokens: Record<string, string> = {};
+  let rawTokens: Record<string, unknown> = {};
   try {
-    tokens = JSON.parse(project.designTokensJson || '{}') as Record<string, string>;
+    const parsed = JSON.parse(project.designTokensJson || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rawTokens = parsed as Record<string, unknown>;
   } catch {
-    tokens = {};
+    rawTokens = {};
+  }
+  const tokens: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawTokens)) {
+    if (typeof v === 'string' && v.trim()) tokens[safeTokenKey(k)] = v.trim();
   }
   const tokensCss = Object.entries(tokens)
     .map(([k, v]) => `${k}: ${v};`)
@@ -335,17 +347,22 @@ export async function buildPrototypeZip(
     });
   }
 
+  const assetsRoot = path.resolve(uploadsDir, project.id);
   for (const a of assetRows) {
-    const fp = path.join(uploadsDir, project.id, a.filename);
-    if (fs.existsSync(fp)) {
-      archive.file(fp, { name: `assets/${a.filename}` });
+    const rawName = String(a.filename || '').replace(/\\/g, '/');
+    const baseName = path.posix.basename(rawName);
+    if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
+    const fp = path.resolve(assetsRoot, rawName);
+    if (!fp.startsWith(assetsRoot + path.sep)) continue;
+    if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+      archive.file(fp, { name: `assets/${baseName}` });
     }
   }
 
   archive.append(tokensExport.files.css, { name: 'tokens.css' });
   archive.append(tokensExport.files.w3cJson, { name: 'tokens.json' });
   archive.append(
-    `KanvasForge Interactive Prototype — ${project.name}\n` +
+    `Kodingin Interactive Prototype — ${project.name}\n` +
       `================================================\n` +
       `1. Buka file index.html langsung di browser (Chrome/Edge/Firefox) atau sajikan via static server.\n` +
       `2. Klik elemen navigasi (data-nav) untuk berpindah halaman.\n` +

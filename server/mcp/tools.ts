@@ -151,7 +151,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'kf_get_catalogs',
     description:
-      'Mengambil seluruh katalog pilihan resmi KanvasForge persis seperti UI Setup Wizard & Fullstack Picker: projectTypes (uiux/fullstack), platforms, uiTargetStacks, stylePresets, fontPairings, dan pilihan stack independen per layer (architecture, frontend, backend, database, orm, auth, features, quickShortcuts, presets). Wajib dipanggil sebelum membantu user memilih stack.',
+      'Mengambil seluruh katalog pilihan resmi Kodingin persis seperti UI Setup Wizard & Fullstack Picker: projectTypes (uiux/fullstack), platforms, uiTargetStacks, stylePresets, fontPairings, dan pilihan stack independen per layer (architecture, frontend, backend, database, orm, auth, features, quickShortcuts, presets). Wajib dipanggil sebelum membantu user memilih stack.',
     inputSchema: { type: 'object', properties: {} },
     handler: async () => ({
       projectTypes: [
@@ -186,7 +186,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'kf_get_system_status',
     description:
-      'Mengecek kesehatan server KanvasForge, kesiapan AI Router (apakah Base URL & model role sudah dikonfigurasi tanpa membuka API key), serta ringkasan jumlah project, screen, dan skill aktif.',
+      'Mengecek kesehatan server Kodingin, kesiapan AI Router (apakah Base URL & model role sudah dikonfigurasi tanpa membuka API key), serta ringkasan jumlah project, screen, dan skill aktif.',
     inputSchema: { type: 'object', properties: {} },
     handler: async (client) => {
       const [health, router] = await Promise.all([
@@ -309,7 +309,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   // ---- 2. Project Lifecycle ----
   {
     name: 'kf_list_projects',
-    description: 'Menampilkan daftar semua project yang tersimpan di KanvasForge lengkap dengan link Workspace web.',
+    description: 'Menampilkan daftar semua project yang tersimpan di Kodingin lengkap dengan link Workspace web.',
     inputSchema: { type: 'object', properties: {} },
     handler: async (client) => {
       const rows = await client.request<Record<string, unknown>[]>('GET', '/api/projects');
@@ -333,7 +333,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'kf_create_project',
     description:
-      'Membuat project baru di KanvasForge (mode uiux atau fullstack) lengkap dengan stack pilihan, PRD, brand color & font pairing. Project langsung muncul di Dashboard & Workspace aplikasi web.',
+      'Membuat project baru di Kodingin (mode uiux atau fullstack) lengkap dengan stack pilihan, PRD, brand color & font pairing. Project langsung muncul di Dashboard & Workspace aplikasi web.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1039,7 +1039,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'kf_build_app',
     description:
-      'Langkah App Studio #3: Menjalankan generator kode Full-Stack 4 tahap (db -> api -> client -> infra) untuk stack pilihan. Hasil langsung muncul di tab Build & File serta Live Preview Website aplikasi KanvasForge.',
+      'Langkah App Studio #3: Menjalankan generator kode Full-Stack 4 tahap (db -> api -> client -> infra) untuk stack pilihan. Hasil langsung muncul di tab Build & File serta Live Preview Website aplikasi Kodingin.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1140,12 +1140,12 @@ export const MCP_TOOLS: McpToolDef[] = [
     handler: async (client, args) => {
       const projectId = reqStr(args, 'projectId');
       const target = optStr(args, 'path');
-      const data = await client.request<{ jobId: string; fileCount: number; files: { path: string; content: string }[] }>(
+      const data = await client.request<{ jobId: string; files: { path: string; content: string }[] }>(
         'GET',
         `/api/app/${encodeURIComponent(projectId)}/files`,
       );
       if (!target) {
-        return { jobId: data.jobId, fileCount: data.fileCount, paths: data.files.map((f) => f.path) };
+        return { jobId: data.jobId, fileCount: data.files.length, paths: data.files.map((f) => f.path) };
       }
       const found = data.files.find((f) => f.path === target);
       if (!found) {
@@ -1216,7 +1216,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'kf_import_skill',
-    description: 'Mengimpor SKILL.md baru ke KanvasForge dari konten Markdown atau URL GitHub agar langsung terpasang saat AI mendesain/membangun aplikasi.',
+    description: 'Mengimpor SKILL.md baru ke Kodingin dari konten Markdown atau URL GitHub agar langsung terpasang saat AI mendesain/membangun aplikasi.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1258,11 +1258,15 @@ export const MCP_TOOLS: McpToolDef[] = [
           'GET',
           `/api/app/${encodeURIComponent(projectId)}`,
         );
-        if (!appData.state?.jobId || appData.state.status !== 'completed') {
+        const files = await client
+          .request<{ jobId: string | null }>('GET', `/api/app/${encodeURIComponent(projectId)}/files`)
+          .catch(() => ({ jobId: null }));
+        const jobId = appData.state?.jobId || files.jobId;
+        if (!jobId || (appData.state?.status && appData.state.status !== 'completed' && !files.jobId)) {
           throw new Error('Belum ada App Build selesai untuk project ini.');
         }
         const zip = await client.request<{ ok: boolean; url: string; fileCount: number }>('POST', '/api/ai/export-zip', {
-          jobId: appData.state.jobId,
+          jobId,
         });
         return {
           ...zip,

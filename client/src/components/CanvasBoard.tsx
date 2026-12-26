@@ -94,6 +94,7 @@ ${CANVAS_BRIDGE}
   // Listen to messages from iframe bridge
   useEffect(() => {
     const handler = (ev: MessageEvent) => {
+      if (ev.source && ev.source !== iframeRef.current?.contentWindow) return;
       const msg = ev.data as BridgeToHost & { type: string };
       if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('KF_')) return;
       if (msg.type === 'KF_READY') setReady(true);

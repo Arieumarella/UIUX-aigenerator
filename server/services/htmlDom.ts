@@ -197,8 +197,9 @@ export function sanitizeAiHtml(html: string): string {
       }
       if (urlAttrs.includes(key.toLowerCase())) {
         const val = (el.getAttribute(key) || '').trim();
-        const lower = val.toLowerCase();
-        if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
+        // Browsers strip ASCII control chars/whitespace before parsing URL schemes (java\tscript:).
+        const normalized = val.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+        if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
           if (key.toLowerCase() === 'href') el.setAttribute('href', '#');
           else el.removeAttribute(key);
         }

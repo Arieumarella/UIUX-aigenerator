@@ -460,7 +460,7 @@ export default function SettingsPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `kanvasforge-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+      a.download = `Kodingin-backup-${new Date().toISOString().slice(0, 10)}.zip`;
       a.click();
       URL.revokeObjectURL(url);
       toast.success('File backup ZIP berhasil diunduh');
@@ -586,7 +586,7 @@ export default function SettingsPage() {
               <div className="kf-panel overflow-hidden kf-fade-in">
                 <div className="px-6 py-4 border-b border-line bg-panel-subtle/40">
                   <h2 className="font-bold text-base">Tampilan Studio</h2>
-                  <p className="text-xs text-fg-muted mt-0.5">Pilih mode terang atau gelap untuk antarmuka KanvasForge.</p>
+                  <p className="text-xs text-fg-muted mt-0.5">Pilih mode terang atau gelap untuk antarmuka Kodingin.</p>
                 </div>
                 <div className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <button
@@ -1576,7 +1576,7 @@ export default function SettingsPage() {
                   <div className="px-6 py-4 border-b border-line bg-panel-subtle/40">
                     <h2 className="font-bold text-base">Restore dari File Backup</h2>
                     <p className="text-xs text-fg-muted mt-0.5">
-                      Unggah file ZIP hasil export KanvasForge untuk memulihkan database dan file aset.
+                      Unggah file ZIP hasil export Kodingin untuk memulihkan database dan file aset.
                     </p>
                   </div>
                   <div className="p-6 space-y-4">
@@ -1612,7 +1612,7 @@ export default function SettingsPage() {
                       <span className="text-sm font-semibold text-fg">
                         {restoreBackup.isPending ? 'Memulihkan data…' : 'Pilih File Backup (.zip)'}
                       </span>
-                      <span className="text-xs text-fg-subtle">Hanya mendukung file ZIP yang berisi kanvasforge-dump.json</span>
+                      <span className="text-xs text-fg-subtle">Hanya mendukung file ZIP yang berisi Kodingin-dump.json</span>
                     </button>
 
                     {restoreResult && (
@@ -1752,7 +1752,7 @@ export default function SettingsPage() {
                           MCP Server (Integrasi Hermes Agent)
                         </h2>
                         <p className="text-xs text-fg-muted mt-0.5">
-                          Hubungkan Hermes Agent ke KanvasForge menggunakan alur Wizard, pemilihan stack per layer, Kanvas UI, dan App Builder yang identik.
+                          Hubungkan Hermes Agent ke Kodingin menggunakan alur Wizard, pemilihan stack per layer, Kanvas UI, dan App Builder yang identik.
                         </p>
                       </div>
                       <span
@@ -1812,7 +1812,7 @@ export default function SettingsPage() {
                         const httpCfg = JSON.stringify(
                           {
                             mcpServers: {
-                              kanvasforge: {
+                              Kodingin: {
                                 url: `${origin}/mcp`,
                                 headers: {
                                   Authorization: `Bearer ${displayTok}`,
@@ -1826,7 +1826,7 @@ export default function SettingsPage() {
                         const stdioCfg = JSON.stringify(
                           {
                             mcpServers: {
-                              kanvasforge: {
+                              Kodingin: {
                                 command: 'node',
                                 args: ['dist-server/server/mcp/stdio.js'],
                                 env: {

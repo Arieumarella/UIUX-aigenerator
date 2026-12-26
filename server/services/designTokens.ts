@@ -122,8 +122,10 @@ export function extractProjectDesignTokens(
       }
     }
 
+    const htmlNoTags = html.replace(/<[^>]*>/g, ' ');
     for (const [cls, val] of Object.entries(RADIUS_CLASS_MAP)) {
-      if (new RegExp(`\\b${cls}\\b`).test(html)) {
+      const re = new RegExp(`(?:^|[\\s"'])${cls.replace(/-/g, '\\-')}(?=$|[\\s"'])`);
+      if (re.test(htmlNoTags) || re.test(html)) {
         screenRadiiCounts.set(cls.replace('rounded-', '') || 'default', val);
       }
     }
@@ -157,7 +159,7 @@ export function extractProjectDesignTokens(
 
   // 1. Standard CSS Variables (tokens.css)
   const cssLines: string[] = [
-    `/* KanvasForge Design Tokens — ${project.name} */`,
+    `/* Kodingin Design Tokens — ${project.name} */`,
     ':root {',
   ];
   for (const c of colors) {
@@ -174,7 +176,7 @@ export function extractProjectDesignTokens(
 
   // 2. Tailwind v4 @theme (theme.css)
   const v4Lines: string[] = [
-    `/* KanvasForge Tailwind CSS v4 @theme — ${project.name} */`,
+    `/* Kodingin Tailwind CSS v4 @theme — ${project.name} */`,
     '@import "tailwindcss";',
     '',
     '@theme {',
@@ -207,7 +209,7 @@ export function extractProjectDesignTokens(
       },
     },
   };
-  const tailwindV3 = `// KanvasForge Tailwind v3 Config — ${project.name}\n/** @type {import('tailwindcss').Config} */\nmodule.exports = ${JSON.stringify(v3Config, null, 2)};\n`;
+  const tailwindV3 = `// Kodingin Tailwind v3 Config — ${project.name}\n/** @type {import('tailwindcss').Config} */\nmodule.exports = ${JSON.stringify(v3Config, null, 2)};\n`;
 
   // 4. W3C Design Tokens Format JSON (tokens.json)
   const w3cObj: {

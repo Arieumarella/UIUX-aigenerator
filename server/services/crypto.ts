@@ -25,6 +25,8 @@ function getMasterKey(): Buffer {
       cachedKey = Buffer.from(raw, 'hex');
       return cachedKey;
     }
+    // A corrupt/partial existing key file must not be silently replaced: stored secrets would become unrecoverable.
+    throw new Error(`File kunci master tidak valid: ${secretPath} (harus 64 karakter hex)`);
   }
   const generated = crypto.randomBytes(32);
   fs.writeFileSync(secretPath, generated.toString('hex'), { mode: 0o600 });
@@ -33,7 +35,7 @@ function getMasterKey(): Buffer {
 }
 
 export function encryptSecret(plain: string): string {
-  if (!plain) return '';
+  if (!plain || typeof plain !== 'string') return '';
   if (plain.startsWith('enc:v1:')) return plain;
   const key = getMasterKey();
   const iv = crypto.randomBytes(12);
@@ -44,7 +46,7 @@ export function encryptSecret(plain: string): string {
 }
 
 export function decryptSecret(stored: string): string {
-  if (!stored) return '';
+  if (!stored || typeof stored !== 'string') return '';
   if (!stored.startsWith('enc:v1:')) return stored;
   const parts = stored.split(':');
   if (parts.length !== 5) return '';

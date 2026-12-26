@@ -20,15 +20,52 @@ export function screenContextFor(screenId?: string): string {
   return s ? `Screen: ${s.title} (slug: ${s.slug})\nCurrent HTML:\n${s.htmlContent.slice(0, 24000)}` : '';
 }
 
+function balancedJsonEnd(text: string, start: number): number {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{' || ch === '[') stack.push(ch === '{' ? '}' : ']');
+    else if (ch === '}' || ch === ']') {
+      if (stack.pop() !== ch) return -1;
+      if (stack.length === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
 export function extractJson<T>(content: string): T {
   let text = content.trim();
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence) text = fence[1].trim();
-  const start = text.search(/[[{]/);
-  if (start > 0) text = text.slice(start);
-  const lastBrace = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
-  if (lastBrace !== -1) text = text.slice(0, lastBrace + 1);
-  return JSON.parse(text) as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    /* fall through to bracket scan */
+  }
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch !== '{' && ch !== '[') continue;
+    const end = balancedJsonEnd(text, i);
+    if (end === -1) continue;
+    try {
+      return JSON.parse(text.slice(i, end)) as T;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  throw new Error('JSON tidak valid pada output AI');
 }
 
 export function PRD_QUESTIONS_PROMPT(initialContext: string): string {
@@ -292,7 +329,7 @@ export function VISION_TO_UI_PROMPT(
     fidelityMode === 'faithful'
       ? 'Mirror the reference image layout, hierarchy, visual density, spacing, and palette closely while writing clean, semantic Tailwind HTML.'
       : `Preserve the structural layout and UX composition of the reference image, but adapt colors, styling, typography, and domain copy to match project "${projectName}" (preset: ${stylePreset}) and its Design Tokens.`;
-  return `Convert the attached UI screenshot / wireframe reference into complete, responsive, production-grade KanvasForge UI HTML.
+  return `Convert the attached UI screenshot / wireframe reference into complete, responsive, production-grade Kodingin UI HTML.
 
 PROJECT: ${projectName} (style preset: ${stylePreset})
 TARGET SCREEN: "${title}" (slug: ${slug})
@@ -321,7 +358,7 @@ export function COMPILE_PROMPT(
     stack === 'html'
       ? './assets/<filename>'
       : '/assets/<filename>';
-  return `Convert this complete KanvasForge prototype into production-ready ${stack} code.
+  return `Convert this complete Kodingin prototype into production-ready ${stack} code.
 
 PROJECT: ${project.name} — ${project.description || ''}
 SCREENS:

@@ -14,8 +14,8 @@ import type { McpResourceDef, McpResourceTemplateDef } from './protocol.js';
 
 export const MCP_RESOURCES: McpResourceDef[] = [
   {
-    uri: 'kanvasforge://catalogs',
-    name: 'KanvasForge Stack & Style Catalogs',
+    uri: 'kodingin://catalogs',
+    name: 'Kodingin Stack & Style Catalogs',
     description: 'Semua pilihan resmi platform, style preset, font pairing, dan stack full-stack independen per layer.',
     mimeType: 'application/json',
     read: async () =>
@@ -39,8 +39,8 @@ export const MCP_RESOURCES: McpResourceDef[] = [
       ),
   },
   {
-    uri: 'kanvasforge://projects',
-    name: 'KanvasForge Projects List',
+    uri: 'kodingin://projects',
+    name: 'Kodingin Projects List',
     description: 'Daftar semua project UI/UX & Full-Stack beserta metadata stack.',
     mimeType: 'application/json',
     read: async (client) => {
@@ -52,12 +52,12 @@ export const MCP_RESOURCES: McpResourceDef[] = [
 
 export const MCP_RESOURCE_TEMPLATES: McpResourceTemplateDef[] = [
   {
-    uriTemplate: 'kanvasforge://projects/{projectId}',
-    name: 'KanvasForge Project Detail',
+    uriTemplate: 'kodingin://projects/{projectId}',
+    name: 'Kodingin Project Detail',
     description: 'Detail project, PRD, Design Tokens, App Config, App Spec, dan daftar screens.',
     mimeType: 'application/json',
     match: (uri) => {
-      const m = uri.match(/^kanvasforge:\/\/projects\/([^/]+)$/);
+      const m = uri.match(/^kodingin:\/\/projects\/([^/]+)$/);
       return m ? { projectId: decodeURIComponent(m[1]) } : null;
     },
     read: async (client, { projectId }) => {
@@ -69,12 +69,12 @@ export const MCP_RESOURCE_TEMPLATES: McpResourceTemplateDef[] = [
     },
   },
   {
-    uriTemplate: 'kanvasforge://projects/{projectId}/screens/{screenId}',
-    name: 'KanvasForge Screen HTML',
+    uriTemplate: 'kodingin://projects/{projectId}/screens/{screenId}',
+    name: 'Kodingin Screen HTML',
     description: 'Markup HTML lengkap sebuah screen di Kanvas.',
     mimeType: 'text/html',
     match: (uri) => {
-      const m = uri.match(/^kanvasforge:\/\/projects\/([^/]+)\/screens\/([^/]+)$/);
+      const m = uri.match(/^kodingin:\/\/projects\/([^/]+)\/screens\/([^/]+)$/);
       return m ? { projectId: decodeURIComponent(m[1]), screenId: decodeURIComponent(m[2]) } : null;
     },
     read: async (client, { projectId, screenId }) => {
@@ -86,12 +86,12 @@ export const MCP_RESOURCE_TEMPLATES: McpResourceTemplateDef[] = [
     },
   },
   {
-    uriTemplate: 'kanvasforge://projects/{projectId}/app-files',
-    name: 'KanvasForge Full-Stack Generated Files',
+    uriTemplate: 'kodingin://projects/{projectId}/app-files',
+    name: 'Kodingin Full-Stack Generated Files',
     description: 'Seluruh file kode hasil build App Builder untuk project full-stack.',
     mimeType: 'application/json',
     match: (uri) => {
-      const m = uri.match(/^kanvasforge:\/\/projects\/([^/]+)\/app-files$/);
+      const m = uri.match(/^kodingin:\/\/projects\/([^/]+)\/app-files$/);
       return m ? { projectId: decodeURIComponent(m[1]) } : null;
     },
     read: async (client, { projectId }) => {

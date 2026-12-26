@@ -7,7 +7,7 @@ import { PLATFORMS, STACKS, STYLE_PRESETS } from '../../../shared/constants';
 import { STARTER_TEMPLATES, type StarterTemplate } from '../lib/templates';
 import { toast } from '../lib/toast';
 import {
-  Hammer, Plus, Trash2, Loader2, LogOut, Settings, Sparkles, Sun, Moon,
+  Plus, Trash2, Loader2, LogOut, Settings, Sparkles, Sun, Moon,
   Search, FileText, ArrowRight, Monitor, Smartphone, Laptop, Globe, X, Copy,
   AlertTriangle, LayoutTemplate,
 } from 'lucide-react';
@@ -137,11 +137,9 @@ export default function Dashboard() {
       <header className="kf-glass sticky top-0 z-40 border-b">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-15 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-primary-600 flex items-center justify-center shadow-sm">
-              <Hammer className="w-4 h-4 text-white" />
-            </div>
+            <img src="/logo-mark-192.png" alt="Logo Kodingin" className="w-9 h-9 rounded-xl shadow-sm" />
             <div className="flex items-center gap-2">
-              <span className="font-bold text-lg tracking-tight">KanvasForge</span>
+              <span className="font-bold text-lg tracking-tight">Kodingin</span>
               <span className="hidden sm:inline-flex kf-badge bg-panel-subtle border border-line text-fg-muted text-[11px]">
                 Studio
               </span>

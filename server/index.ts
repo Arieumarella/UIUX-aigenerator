@@ -11,5 +11,5 @@ pruneOldJobs(30);
 
 const PORT = Number(process.env.PORT || 3000);
 serve({ fetch: app.fetch, port: PORT }, (info) => {
-  console.log(`KanvasForge v1.1.0 listening on http://localhost:${info.port}`);
+  console.log(`Kodingin v1.1.0 listening on http://localhost:${info.port}`);
 });

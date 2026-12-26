@@ -52,7 +52,6 @@ export default function PrototypePlayerModal({
   const [ready, setReady] = useState(false);
   const [contentH, setContentH] = useState(760);
   const [downloading, setDownloading] = useState(false);
-  const [loadingHtml, setLoadingHtml] = useState(false);
   const [htmlCache, setHtmlCache] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
     for (const s of screens) {
@@ -74,7 +73,6 @@ export default function PrototypePlayerModal({
     if (!activeScreen || !fetchScreenHtml) return;
     if (htmlCache[activeScreen.id] !== undefined) return;
     let cancelled = false;
-    setLoadingHtml(true);
     fetchScreenHtml(activeScreen.id)
       .then((html) => {
         if (!cancelled) {
@@ -82,15 +80,15 @@ export default function PrototypePlayerModal({
         }
       })
       .catch(() => {
-        if (!cancelled) toast.error('Gagal memuat konten layar');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingHtml(false);
+        // Cache empty string so the "belum ada desain" placeholder shows instead of an endless spinner
+        if (!cancelled) setHtmlCache((prev) => ({ ...prev, [activeScreen.id]: '' }));
       });
     return () => {
       cancelled = true;
     };
   }, [activeScreen?.id, fetchScreenHtml, htmlCache]);
+
+  const loadingHtml = Boolean(fetchScreenHtml && activeScreen && htmlCache[activeScreen.id] === undefined);
 
   const navigateToIndex = useCallback(
     (nextIdx: number) => {
@@ -154,9 +152,13 @@ ${CANVAS_BRIDGE}
 
   useEffect(() => {
     const handler = (ev: MessageEvent) => {
+      if (ev.source && ev.source !== iframeRef.current?.contentWindow) return;
       const msg = ev.data as BridgeToHost & { type: string };
       if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('KF_')) return;
       if (msg.type === 'KF_READY') setReady(true);
+      if (msg.type === 'KF_HEIGHT' && typeof msg.height === 'number') {
+        setContentH(Math.min(12000, Math.max(760, msg.height)));
+      }
       if (msg.type === 'KF_NAVIGATE' && 'slug' in msg) {
         const targetIdx = screens.findIndex((s) => s.slug === msg.slug);
         if (targetIdx !== -1) {
@@ -193,17 +195,6 @@ ${CANVAS_BRIDGE}
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, post, goBack, goForward]);
 
-  const measureFrame = () => {
-    try {
-      const doc = iframeRef.current?.contentDocument;
-      if (!doc) return;
-      const h = Math.max(760, doc.body?.scrollHeight || 0, doc.documentElement?.scrollHeight || 0);
-      setContentH(Math.min(12000, h));
-    } catch {
-      // ignore
-    }
-  };
-
   const downloadPrototypeZip = async () => {
     if (!projectId) return;
     setDownloading(true);
@@ -214,7 +205,7 @@ ${CANVAS_BRIDGE}
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'kanvasforge'}-prototype.zip`;
+      a.download = `${projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'kodingin'}-prototype.zip`;
       a.click();
       URL.revokeObjectURL(url);
       toast.success('Prototype interaktif offline (ZIP) berhasil diunduh');
@@ -373,8 +364,7 @@ ${CANVAS_BRIDGE}
               ref={iframeRef}
               title="prototype-player"
               srcDoc={srcdoc}
-              onLoad={measureFrame}
-              sandbox="allow-scripts allow-same-origin"
+              sandbox="allow-scripts"
               className="w-full block bg-white"
               style={{ border: 0, height: contentH }}
             />

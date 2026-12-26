@@ -261,7 +261,7 @@ export function buildAppPreviewPages(
     }
   }
 
-  // 2. Match Canvas screens (high-fidelity UI designed in KanvasForge)
+  // 2. Match Canvas screens (high-fidelity UI designed in Kodingin)
   for (const scr of screens) {
     if (!scr.htmlContent?.trim()) continue;
     const existing = bySlug.get(scr.slug);

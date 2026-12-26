@@ -79,8 +79,21 @@ export function startBatch(projectId: string, opts?: BatchOptions): BatchState {
   };
   batches.set(projectId, state);
 
-  queueMicrotask(() => runBatch(projectId, state, ctrl.signal, fastMode, concurrency, opts));
+  queueMicrotask(() => runBatch(projectId, state, ctrl.signal, fastMode, concurrency, opts, ctrl));
   return state;
+}
+
+function dedupePlan(items: unknown): ScreenPlanItem[] {
+  const out: ScreenPlanItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of Array.isArray(items) ? items : []) {
+    const item = raw as Partial<ScreenPlanItem> | null;
+    const slug = typeof item?.slug === 'string' ? item.slug.trim() : '';
+    if (!item || !slug || !item.title || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push({ ...item, slug, title: String(item.title), description: String(item.description || '') });
+  }
+  return out;
 }
 
 async function runBatch(
@@ -89,7 +102,8 @@ async function runBatch(
   signal: AbortSignal,
   fastMode: boolean,
   concurrency: number,
-  opts?: BatchOptions,
+  opts: BatchOptions | undefined,
+  ctrl: AbortController,
 ) {
   try {
     let project = db.select().from(projects).where(eq(projects.id, projectId)).get();
@@ -98,7 +112,7 @@ async function runBatch(
     const cfg = getRouterConfig();
     let plan: ScreenPlanItem[] = [];
     try {
-      plan = JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[];
+      plan = dedupePlan(JSON.parse(project.sitemapJson || '[]'));
     } catch {
       plan = [];
     }
@@ -147,8 +161,8 @@ async function runBatch(
           signal,
         });
 
-        const parsed = extractJson<{ screens?: ScreenPlanItem[]; shared_layout?: string }>(clean);
-        plan = (parsed.screens || []).filter((s) => s.slug && s.title);
+        const parsed = extractJson<{ screens?: unknown; shared_layout?: string }>(clean);
+        plan = dedupePlan(parsed.screens);
         if (!plan.length) throw new Error('AI tidak menghasilkan daftar halaman');
 
         db.update(projects)
@@ -203,6 +217,7 @@ async function runBatch(
     const maxTokens = Math.max(12288, cfg.maxTokens);
     let anyFailed = false;
     let batchGroupShell = '';
+    const baseOrderIndex = existingRows.reduce((max, s) => Math.max(max, s.orderIndex ?? -1), 0) + 1;
 
     const refreshCurrentTitle = () => {
       const running = state.steps.filter((s) => s.status === 'running').map((s) => s.title);
@@ -214,7 +229,7 @@ async function runBatch(
       state.updatedAt = nowMs();
     };
 
-    const buildOneScreen = async (idx: number) => {
+    const buildOneScreen = async (idx: number, extractShell = false) => {
       if (signal.aborted) return;
       const item = workItems[idx];
       const step = state.steps[idx];
@@ -263,9 +278,10 @@ async function runBatch(
         });
         const clean = sanitizeAiHtml(rawHtml);
 
-        if (opts?.layoutOverride && !batchGroupShell) {
+        if (extractShell && opts?.layoutOverride && !batchGroupShell) {
           const sharedParts = extractSharedParts(clean);
           if (sharedParts.length) {
+            // Note: only extract in anchor stage; workers consume whatever the anchor produced.
             let budget = 3200;
             const partLines: string[] = [];
             for (const p of sharedParts) {
@@ -277,6 +293,8 @@ async function runBatch(
             batchGroupShell = partLines.join('\n\n');
           }
         }
+
+        if (signal.aborted) return;
 
         const cur = db
           .select()
@@ -298,7 +316,7 @@ async function runBatch(
               slug: item.slug,
               title: item.title,
               description: item.description || null,
-              orderIndex: existingRows.length + idx,
+              orderIndex: baseOrderIndex + idx,
               htmlContent: clean,
               createdAt: nowMs(),
               updatedAt: nowMs(),
@@ -331,7 +349,7 @@ async function runBatch(
       (!project.projectDnaHtml?.trim() || (Boolean(opts?.layoutOverride) && pendingIndices.length > 1))
     ) {
       const anchorIdx = pendingIndices.shift()!;
-      await buildOneScreen(anchorIdx);
+      await buildOneScreen(anchorIdx, true);
     }
 
     // Stage 2: Build remaining screens concurrently (worker pool)
@@ -363,6 +381,6 @@ async function runBatch(
     state.currentTitle = state.status === 'cancelled' ? 'Dibatalkan' : 'Gagal';
     state.updatedAt = nowMs();
   } finally {
-    controllers.delete(projectId);
+    if (controllers.get(projectId) === ctrl) controllers.delete(projectId);
   }
 }

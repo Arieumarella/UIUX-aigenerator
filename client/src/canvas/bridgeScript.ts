@@ -15,6 +15,14 @@ export const CANVAS_BRIDGE = String.raw`
 
   function post(msg) { try { parent.postMessage(msg, '*'); } catch (e) {} }
 
+  var LAST_H = -1;
+  function postHeight() {
+    try {
+      var h = Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0);
+      if (h && h !== LAST_H) { LAST_H = h; post({ type: 'KF_HEIGHT', height: h }); }
+    } catch (e) {}
+  }
+
   function ensureUids() {
     var counters = {};
     document.querySelectorAll('body *').forEach(function (el) {
@@ -497,6 +505,8 @@ export const CANVAS_BRIDGE = String.raw`
     document.body.setAttribute('data-kf-mode', MODE);
     setTimeout(runLint, 300);
     post({ type: 'KF_READY' });
+    postHeight();
+    setInterval(postHeight, 400);
   });
 })();
 </script>`;

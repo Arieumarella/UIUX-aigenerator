@@ -47,6 +47,7 @@ async function streamChat(cfg: RouterConfig, opts: ChatOptions, model: string): 
       max_tokens: opts.maxTokens ?? cfg.maxTokens,
       temperature: opts.temperature ?? cfg.temperature,
       stream: true,
+      stream_options: { include_usage: true },
       ...(opts.responseJson ? { response_format: { type: 'json_object' } } : {}),
     }),
     signal: opts.signal,
@@ -68,30 +69,69 @@ async function streamChat(cfg: RouterConfig, opts: ChatOptions, model: string): 
   let promptTokens = 0;
   let completionTokens = 0;
   let finishReason = '';
+  let sawSse = false;
+  let rawNonSse = '';
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = '';
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    sawSse = true;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === '[DONE]') return;
+    try {
+      const json = JSON.parse(data);
+      if (json.choices?.[0]?.finish_reason) finishReason = json.choices[0].finish_reason;
+      const delta = json.choices?.[0]?.delta?.content;
+      if (typeof delta === 'string') {
+        content += delta;
+        opts.onDelta?.(delta);
+      }
+      if (json.usage) {
+        promptTokens = json.usage.prompt_tokens ?? promptTokens;
+        completionTokens = json.usage.completion_tokens ?? completionTokens;
+      }
+    } catch {
+      /* partial JSON line */
+    }
+  };
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    buf += decoder.decode(value, { stream: true });
+    const chunk = decoder.decode(value, { stream: true });
+    rawNonSse += chunk;
+    buf += chunk;
     const lines = buf.split('\n');
     buf = lines.pop() || '';
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      const data = trimmed.slice(5).trim();
-      if (data === '[DONE]') continue;
+    for (const line of lines) processLine(line);
+  }
+  const tailDecoded = decoder.decode();
+  if (tailDecoded) {
+    rawNonSse += tailDecoded;
+    buf += tailDecoded;
+  }
+  if (buf.trim()) processLine(buf);
+
+  // Fallback for routers that ignore stream:true and return a plain JSON completion.
+  if (!sawSse) {
+    const raw = rawNonSse.trim();
+    if (raw) {
       try {
-        const json = JSON.parse(data);
+        const json = JSON.parse(raw);
+        const msg = json.choices?.[0]?.message?.content ?? json.choices?.[0]?.delta?.content;
+        if (typeof msg === 'string') {
+          content = msg;
+          opts.onDelta?.(msg);
+        }
         if (json.choices?.[0]?.finish_reason) finishReason = json.choices[0].finish_reason;
-        const delta = json.choices?.[0]?.delta?.content;
-        if (typeof delta === 'string') { content += delta; opts.onDelta?.(delta); }
         if (json.usage) {
           promptTokens = json.usage.prompt_tokens ?? promptTokens;
           completionTokens = json.usage.completion_tokens ?? completionTokens;
         }
-      } catch { /* partial JSON line */ }
+      } catch {
+        /* not JSON */
+      }
     }
   }
   if (!content.trim()) throw new RouterError(502, 'Empty completion from router');
@@ -102,13 +142,26 @@ async function streamChat(cfg: RouterConfig, opts: ChatOptions, model: string): 
 
 export async function chatWithFallback(cfg: RouterConfig, opts: ChatOptions): Promise<ChatResult> {
   const models = [opts.model, cfg.fallbackModel].filter((m, i, a) => m && a.indexOf(m) === i) as string[];
+  if (!models.length) throw new RouterError(400, 'Model AI belum dikonfigurasi');
   let lastErr: unknown;
   for (let i = 0; i < models.length; i++) {
-    try { return await streamChat(cfg, opts, models[i]); }
-    catch (err) {
+    let emitted = false;
+    const attemptOpts: ChatOptions = {
+      ...opts,
+      onDelta: opts.onDelta
+        ? (chunk) => {
+            emitted = true;
+            opts.onDelta!(chunk);
+          }
+        : undefined,
+    };
+    try {
+      return await streamChat(cfg, attemptOpts, models[i]);
+    } catch (err) {
       lastErr = err;
       if (opts.signal?.aborted) throw err;
-      const retryable = err instanceof RouterError ? RETRYABLE.has(err.status) : true;
+      // Never retry after deltas were streamed: a retry would duplicate the prefix in the job buffer.
+      const retryable = !emitted && (err instanceof RouterError ? RETRYABLE.has(err.status) : true);
       if (!retryable || i === models.length - 1) throw err;
     }
   }

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, type AuthStatus } from '../lib/api';
 import { useApp } from '../lib/store';
-import { Hammer, Loader2, Sun, Moon, Eye, EyeOff, Sparkles, Pin, Code2 } from 'lucide-react';
+import { Loader2, Sun, Moon, Eye, EyeOff, Sparkles, Pin, Code2 } from 'lucide-react';
 
 export default function AuthPage() {
   const nav = useNavigate();
@@ -76,10 +76,8 @@ export default function AuthPage() {
       <div className="relative z-10 w-full max-w-md kf-fade-in">
         <form onSubmit={submit} className="kf-glass rounded-3xl border p-7 sm:p-8">
           <div className="text-center mb-6">
-            <div className="w-13 h-13 rounded-2xl bg-primary-600 flex items-center justify-center mx-auto mb-4 shadow-md shadow-primary-600/25">
-              <Hammer className="w-6 h-6 text-white" />
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight text-fg">KanvasForge</h1>
+            <img src="/logo-mark-192.png" alt="Logo Kodingin" className="w-13 h-13 rounded-2xl mx-auto mb-4 shadow-md" />
+            <h1 className="text-2xl font-bold tracking-tight text-fg">Kodingin</h1>
             <p className="text-sm text-fg-muted mt-1">
               {mode === 'setup' ? 'Buat akun admin pertama untuk mulai mendesain' : 'Masuk ke studio desain AI Anda'}
             </p>

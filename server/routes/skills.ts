@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { seedDefaultSkills } from '../services/bootstrap.js';
 import { SKILL_CONTEXT_TAGS } from '../../shared/constants.js';
+import { isStr, str } from '../lib/validate.js';
 
 export const skillsRoutes = new Hono();
 skillsRoutes.use('*', requireAuth);
@@ -56,6 +57,34 @@ function resolveGithubRawUrl(rawUrl: string): string {
   return u.toString();
 }
 
+// Fetch SKILL.md from an allowlisted GitHub host without following redirects off that allowlist.
+async function fetchGitHubText(startUrl: string): Promise<string> {
+  let url = startUrl;
+  for (let hop = 0; hop < 4; hop++) {
+    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error(`Gagal mengunduh SKILL.md (HTTP ${res.status})`);
+      let next: URL;
+      try {
+        next = new URL(loc, url);
+      } catch {
+        throw new Error('Redirect tidak valid');
+      }
+      if (next.protocol !== 'https:' || !ALLOWED_IMPORT_HOSTS.has(next.hostname)) {
+        throw new Error('Redirect ke host non-GitHub ditolak');
+      }
+      url = next.toString();
+      continue;
+    }
+    if (!res.ok) throw new Error(`Gagal mengunduh SKILL.md (HTTP ${res.status})`);
+    const txt = await res.text();
+    if (txt.length > 102400) throw new Error('File SKILL.md terlalu besar (maks 100 KB)');
+    return txt;
+  }
+  throw new Error('Terlalu banyak redirect');
+}
+
 function parseSkillMarkdown(rawMd: string): { frontName?: string; body: string } {
   const text = rawMd.replace(/^\uFEFF/, '').trim();
   const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
@@ -94,7 +123,7 @@ skillsRoutes.post('/import', requireRole('admin'), async (c) => {
       contextTags?: string[];
     }>()
     .catch(() => null);
-  if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid JSON body' }, 400);
 
   let rawMd = typeof body.markdown === 'string' ? body.markdown : '';
   let fallbackName = '';
@@ -108,19 +137,7 @@ skillsRoutes.post('/import', requireRole('admin'), async (c) => {
     }
 
     try {
-      const res = await fetch(targetUrl, { signal: AbortSignal.timeout(10000) });
-      const finalHost = new URL(res.url || targetUrl).hostname;
-      if (!ALLOWED_IMPORT_HOSTS.has(finalHost)) {
-        return c.json({ error: 'Redirect ke host non-GitHub ditolak' }, 400);
-      }
-      if (!res.ok) {
-        return c.json({ error: `Gagal mengunduh SKILL.md (HTTP ${res.status})` }, 400);
-      }
-      const txt = await res.text();
-      if (txt.length > 102400) {
-        return c.json({ error: 'File SKILL.md terlalu besar (maks 100 KB)' }, 400);
-      }
-      rawMd = txt;
+      rawMd = await fetchGitHubText(targetUrl);
       const segs = new URL(targetUrl).pathname.split('/').filter(Boolean);
       const last = segs[segs.length - 1] || '';
       fallbackName = last.toLowerCase() === 'skill.md' ? segs[segs.length - 2] || 'Imported Skill' : last.replace(/\.md$/i, '');
@@ -138,7 +155,7 @@ skillsRoutes.post('/import', requireRole('admin'), async (c) => {
   }
 
   const h1Match = content.match(/^#\s+(.+)$/m)?.[1]?.replace(/^SKILL:\s*/i, '').trim();
-  const finalName = (body.name?.trim() || parsed.frontName || h1Match || fallbackName || 'Imported Skill').slice(0, 120);
+  const finalName = (str(body.name) || parsed.frontName || h1Match || fallbackName || 'Imported Skill').slice(0, 120);
   const taskScopes = normalizeScopes(body.taskScopes);
   const contextTags = normalizeContextTags(body.contextTags);
   const id = `import-${crypto.randomUUID().slice(0, 8)}`;
@@ -178,15 +195,19 @@ skillsRoutes.put('/:id', requireRole('admin'), async (c) => {
   const body = await c.req
     .json<{ name?: string; content?: string; taskScopes?: string[]; contextTags?: string[] }>()
     .catch(() => null);
-  if (!body) return c.json({ error: 'Invalid body' }, 400);
-  const content = body.content ?? row.content;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  const content = body.content === undefined || body.content === null ? row.content : isStr(body.content) ? body.content : null;
+  if (content === null) return c.json({ error: 'content harus string' }, 400);
   if (content.trim().length < 20) return c.json({ error: 'Skill content too short (min 20 chars)' }, 400);
+  if (body.name !== undefined && !isStr(body.name)) return c.json({ error: 'name harus string' }, 400);
+  if (body.taskScopes !== undefined && !Array.isArray(body.taskScopes)) return c.json({ error: 'taskScopes harus array' }, 400);
+  if (body.contextTags !== undefined && !Array.isArray(body.contextTags)) return c.json({ error: 'contextTags harus array' }, 400);
   db.update(skills)
     .set({
-      name: body.name?.trim() || row.name,
+      name: str(body.name).slice(0, 120) || row.name,
       content,
-      taskScopesJson: body.taskScopes ? JSON.stringify(normalizeScopes(body.taskScopes)) : row.taskScopesJson,
-      contextTagsJson: body.contextTags ? JSON.stringify(normalizeContextTags(body.contextTags)) : row.contextTagsJson,
+      taskScopesJson: body.taskScopes !== undefined ? JSON.stringify(normalizeScopes(body.taskScopes)) : row.taskScopesJson,
+      contextTagsJson: body.contextTags !== undefined ? JSON.stringify(normalizeContextTags(body.contextTags)) : row.contextTagsJson,
       updatedAt: nowMs(),
     })
     .where(eq(skills.id, id))
@@ -197,17 +218,17 @@ skillsRoutes.put('/:id', requireRole('admin'), async (c) => {
 skillsRoutes.post('/', requireRole('admin'), async (c) => {
   ensureSeeded();
   const body = await c.req
-    .json<{ name?: string; content?: string; taskScopes?: string[]; contextTags?: string[] }>()
+    .json<{ name?: unknown; content?: unknown; taskScopes?: unknown; contextTags?: unknown }>()
     .catch(() => null);
-  const name = body?.name?.trim();
-  const content = body?.content?.trim() || '';
+  const name = str(body?.name);
+  const content = str(body?.content);
   if (!name) return c.json({ error: 'Name required' }, 400);
   if (content.length < 20) return c.json({ error: 'Skill content too short (min 20 chars)' }, 400);
   const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
   db.insert(skills)
     .values({
       id,
-      name,
+      name: name.slice(0, 120),
       category: 'custom',
       taskScopesJson: JSON.stringify(normalizeScopes(body?.taskScopes)),
       contextTagsJson: JSON.stringify(normalizeContextTags(body?.contextTags)),

@@ -82,7 +82,7 @@ function attachPollers(
     waitForAiJob(jobId, timeoutMs = DEFAULT_TIMEOUT_MS) {
       return pollUntil(
         `AI job ${jobId}`,
-        () => request<AiJobRecord>('GET', `/api/ai/jobs/${encodeURIComponent(jobId)}`),
+        () => request<AiJobRecord>('GET', `/api/jobs/${encodeURIComponent(jobId)}`),
         (j) => j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled',
         timeoutMs,
       );
@@ -138,7 +138,7 @@ export function createLoopbackApiClient(
   return attachPollers(publicBaseUrl.replace(/\/+$/, ''), request);
 }
 
-/** HTTP client talking to a running KanvasForge server (used by stdio MCP transport). */
+/** HTTP client talking to a running Kodingin server (used by stdio MCP transport). */
 export function createHttpApiClient(opts: {
   baseUrl: string;
   mcpToken?: string;
@@ -151,7 +151,7 @@ export function createHttpApiClient(opts: {
   const ensureSession = async () => {
     if (opts.mcpToken || cookieHeader) return;
     if (!opts.username || !opts.password) {
-      throw new Error('Set KF_MCP_TOKEN (disarankan) atau KF_USERNAME + KF_PASSWORD untuk mengakses server KanvasForge.');
+      throw new Error('Set KF_MCP_TOKEN (disarankan) atau KF_USERNAME + KF_PASSWORD untuk mengakses server Kodingin.');
     }
     const loginRes = await fetch(`${cleanBase}/api/auth/login`, {
       method: 'POST',
@@ -159,7 +159,7 @@ export function createHttpApiClient(opts: {
       body: JSON.stringify({ username: opts.username, password: opts.password }),
     });
     if (!loginRes.ok) {
-      throw new Error(`Login KanvasForge gagal: ${await parseErrorMessage(loginRes)}`);
+      throw new Error(`Login Kodingin gagal: ${await parseErrorMessage(loginRes)}`);
     }
     const rawCookie = loginRes.headers.get('set-cookie');
     if (rawCookie) cookieHeader = rawCookie.split(';')[0];

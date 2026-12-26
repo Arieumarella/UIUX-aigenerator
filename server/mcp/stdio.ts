@@ -2,7 +2,7 @@ import { createApp } from '../createApp.js';
 import { getInternalLoopbackSecret } from '../middleware/auth.js';
 import { createHttpApiClient, createLoopbackApiClient, type McpApiClient } from './client.js';
 import { processMcpPayload } from './protocol.js';
-import { KANVASFORGE_MCP_REGISTRY } from './registry.js';
+import { Kodingin_MCP_REGISTRY } from './registry.js';
 import { seedDefaultSkills } from '../services/bootstrap.js';
 
 function createClientFromEnv(): McpApiClient {
@@ -35,7 +35,7 @@ async function handleRawPayload(client: McpApiClient, rawJson: string) {
     writeMessage({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
-  const res = await processMcpPayload(KANVASFORGE_MCP_REGISTRY, client, parsed);
+  const res = await processMcpPayload(Kodingin_MCP_REGISTRY, client, parsed);
   if (res !== null) {
     writeMessage(res);
   }
@@ -44,13 +44,22 @@ async function handleRawPayload(client: McpApiClient, rawJson: string) {
 async function main() {
   const client = createClientFromEnv();
   let buf = Buffer.alloc(0);
-  let pending = Promise.resolve();
+  let active = 0;
 
   const enqueue = (rawJson: string) => {
-    pending = pending.then(() => handleRawPayload(client, rawJson)).catch((err) => {
-      console.error('[kanvasforge-mcp]', err);
-    });
+    // Fire-and-forget: JSON-RPC allows out-of-order responses, so a slow tool call
+    // must not block unrelated requests (e.g. initialize / tools/list) behind it.
+    active++;
+    handleRawPayload(client, rawJson)
+      .catch((err) => {
+        console.error('[kanvasforge-mcp]', err);
+      })
+      .finally(() => {
+        active--;
+        if (stdinEnded && active === 0) process.exit(0);
+      });
   };
+  let stdinEnded = false;
 
   process.stdin.on('data', (chunk: Buffer) => {
     buf = Buffer.concat([buf, chunk]);
@@ -86,7 +95,8 @@ async function main() {
   });
 
   process.stdin.on('end', () => {
-    pending.finally(() => process.exit(0));
+    stdinEnded = true;
+    if (active === 0) process.exit(0);
   });
 
   console.error(`[kanvasforge-mcp] ready (mode=${process.env.KF_MCP_DIRECT === '1' ? 'direct' : 'http'})`);

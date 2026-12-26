@@ -35,6 +35,8 @@ function toSlug(raw: string): string {
     .slice(0, 60);
 }
 
+const parseRequired = (v: unknown): boolean => v === true || v === 1 || v === 'true' || v === '1' || v === 'yes';
+
 function normalizeField(raw: unknown): AppEntityField | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -44,7 +46,11 @@ function normalizeField(raw: unknown): AppEntityField | null {
   if (!name) return null;
   const typeRaw = str(r.type, 20).toLowerCase() as AppFieldType;
   const type: AppFieldType = FIELD_TYPES.includes(typeRaw) ? typeRaw : 'string';
-  const field: AppEntityField = { name, type, required: Boolean(r.required ?? r.notNull) };
+  const field: AppEntityField = {
+    name,
+    type,
+    required: r.required !== undefined ? parseRequired(r.required) : parseRequired(r.notNull),
+  };
   const enumRaw = r.enumValues ?? r.enum_values ?? r.options;
   if (type === 'enum' && Array.isArray(enumRaw)) {
     const values = enumRaw.map((v) => str(v, 40)).filter(Boolean).slice(0, 20);
@@ -142,7 +148,11 @@ export function normalizeAppSpec(
 
   const root = unwrap(raw);
   const preset = getAppPreset(opts.presetId);
-  const presetId: AppPresetId = isAppPresetId(root.preset) ? root.preset : preset.id;
+  const presetId: AppPresetId = isAppPresetId(opts.presetId)
+    ? opts.presetId
+    : isAppPresetId(root.preset)
+      ? root.preset
+      : preset.id;
 
   const entitiesRaw = Array.isArray(root.entities) ? root.entities : [];
   const entitySeen = new Set<string>();

@@ -10,15 +10,19 @@ import {
 } from '../middleware/auth.js';
 import { createLoopbackApiClient } from './client.js';
 import { processMcpPayload } from './protocol.js';
-import { KANVASFORGE_MCP_REGISTRY } from './registry.js';
+import { Kodingin_MCP_REGISTRY } from './registry.js';
 
 function resolvePublicOrigin(c: { req: { url: string; header: (k: string) => string | undefined } }): string {
-  const host = c.req.header('x-forwarded-host') || c.req.header('host');
+  const reqOrigin = new URL(c.req.url).origin;
+  const host = c.req.header('host');
+  const fwdHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim();
   const proto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim();
-  if (host) {
-    return `${proto || (new URL(c.req.url).protocol.replace(':', '') || 'http')}://${host}`;
-  }
-  return new URL(c.req.url).origin;
+  // Only trust forwarded host/proto when the Host header itself matches it (same-origin proxy), never arbitrary client values.
+  const chosenHost = fwdHost && fwdHost === host ? fwdHost : host;
+  if (!chosenHost) return reqOrigin;
+  const validProto = proto === 'https' || proto === 'http' ? proto : reqOrigin.split(':')[0];
+  if (chosenHost !== host) return reqOrigin;
+  return `${validProto}://${chosenHost}`;
 }
 
 export function createMcpRoutes(appFetch: (req: Request) => Response | Promise<Response>) {
@@ -27,8 +31,8 @@ export function createMcpRoutes(appFetch: (req: Request) => Response | Promise<R
   mcpRoutes.get('/', (c) => {
     return c.json(
       {
-        name: KANVASFORGE_MCP_REGISTRY.name,
-        version: KANVASFORGE_MCP_REGISTRY.version,
+        name: Kodingin_MCP_REGISTRY.name,
+        version: Kodingin_MCP_REGISTRY.version,
         transport: 'streamable-http',
         message: 'Gunakan POST /mcp dengan JSON-RPC 2.0 dan header Authorization: Bearer <KF_MCP_TOKEN>.',
       },
@@ -57,6 +61,16 @@ export function createMcpRoutes(appFetch: (req: Request) => Response | Promise<R
         401,
       );
     }
+    if (sessionUser && !tokenOk && sessionUser.role !== 'admin') {
+      return c.json(
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32003, message: 'Forbidden: endpoint MCP hanya untuk admin atau token MCP.' },
+        },
+        403,
+      );
+    }
 
     if (!sessionUser && !resolveMcpActor()) {
       return c.json(
@@ -65,7 +79,7 @@ export function createMcpRoutes(appFetch: (req: Request) => Response | Promise<R
           id: null,
           error: {
             code: -32002,
-            message: 'Belum ada user terdaftar di KanvasForge. Silakan registrasi akun admin di web UI terlebih dahulu.',
+            message: 'Belum ada user terdaftar di Kodingin. Silakan registrasi akun admin di web UI terlebih dahulu.',
           },
         },
         400,
@@ -88,7 +102,7 @@ export function createMcpRoutes(appFetch: (req: Request) => Response | Promise<R
 
     const origin = (process.env.KF_PUBLIC_URL || '').trim() || resolvePublicOrigin(c);
     const client = createLoopbackApiClient(appFetch, getInternalLoopbackSecret(), origin);
-    const response = await processMcpPayload(KANVASFORGE_MCP_REGISTRY, client, body);
+    const response = await processMcpPayload(Kodingin_MCP_REGISTRY, client, body);
     if (response === null) {
       return c.body(null, 202);
     }

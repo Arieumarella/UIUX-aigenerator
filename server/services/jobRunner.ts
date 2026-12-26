@@ -59,14 +59,19 @@ export async function runChatWithContinue(
     result = {
       ...result,
       content: result.content + follow.content,
+      promptTokens: result.promptTokens + follow.promptTokens,
       completionTokens: result.completionTokens + follow.completionTokens,
       finishReason: follow.finishReason,
     };
   }
 
+  // Trim first: leading whitespace/newline before a code fence would otherwise leave the fence in place.
   const clean = result.content
+    .trim()
     .replace(/^```[a-zA-Z0-9]*[ \t]*\r?\n/, '')
     .replace(/\r?\n[ \t]*```\s*$/, '')
+    .replace(/^```[a-zA-Z0-9]*[ \t]*\r?\n?/, '')
+    .replace(/\r?\n?[ \t]*```\s*$/, '')
     .trim();
 
   return { clean, result };

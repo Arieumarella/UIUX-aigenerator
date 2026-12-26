@@ -1,12 +1,13 @@
 import { Hono } from 'hono';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
-import { db, nowMs } from '../db/index.js';
+import { db, nowMs, sqlite } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { hashPassword, verifyPassword, createSession, destroySession, invalidateUserSessions, userCount } from '../services/authService.js';
 import { attachUser, requireAuth, rateLimit, clientIp } from '../middleware/auth.js';
 import { SESSION_COOKIE } from '../../shared/constants.js';
+import { str } from '../lib/validate.js';
 
 export const authRoutes = new Hono();
 
@@ -25,13 +26,24 @@ authRoutes.get('/status', (c) => {
 // First-run admin creation (only when no user exists)
 authRoutes.post('/setup', async (c) => {
   if (userCount() > 0) return c.json({ error: 'Already initialized' }, 409);
-  const body = await c.req.json<{ username?: string; password?: string }>().catch(() => null);
-  const username = body?.username?.trim();
-  const password = body?.password || '';
+  const body = await c.req.json<{ username?: unknown; password?: unknown }>().catch(() => null);
+  const username = str(body?.username);
+  const password = typeof body?.password === 'string' ? body.password : '';
   if (!username || username.length < 3) return c.json({ error: 'Username min 3 chars' }, 400);
   if (password.length < 8) return c.json({ error: 'Password min 8 chars' }, 400);
   const id = crypto.randomUUID();
-  db.insert(users).values({ id, username, passwordHash: hashPassword(password), role: 'admin', createdAt: nowMs() }).run();
+  const passwordHash = hashPassword(password);
+  let created = false;
+  try {
+    sqlite.transaction(() => {
+      if (userCount() > 0) return;
+      db.insert(users).values({ id, username, passwordHash, role: 'admin', createdAt: nowMs() }).run();
+      created = true;
+    })();
+  } catch {
+    return c.json({ error: 'Already initialized' }, 409);
+  }
+  if (!created) return c.json({ error: 'Already initialized' }, 409);
   const token = createSession(id, clientIp(c), c.req.header('User-Agent'));
   setSessionCookie(c, token);
   return c.json({ ok: true, username });
@@ -40,13 +52,14 @@ authRoutes.post('/setup', async (c) => {
 authRoutes.post('/login', async (c) => {
   const blocked = loginLimiter.check(c);
   if (blocked) return blocked;
-  const body = await c.req.json<{ username?: string; password?: string }>().catch(() => null);
-  const user = body?.username ? db.select().from(users).where(eq(users.username, body.username.trim())).get() : null;
-  if (!user || !verifyPassword(body!.password || '', user.passwordHash)) {
+  const body = await c.req.json<{ username?: unknown; password?: unknown }>().catch(() => null);
+  const username = str(body?.username);
+  const password = typeof body?.password === 'string' ? body.password : '';
+  const user = username ? db.select().from(users).where(eq(users.username, username)).get() : null;
+  if (!user || !verifyPassword(password, user.passwordHash)) {
     loginLimiter.fail(c);
     return c.json({ error: 'Invalid username or password' }, 401);
   }
-  loginLimiter.reset(c);
   const token = createSession(user.id, clientIp(c), c.req.header('User-Agent'));
   setSessionCookie(c, token);
   return c.json({ ok: true, username: user.username });
@@ -65,16 +78,18 @@ authRoutes.get('/me', requireAuth, (c) => {
 
 authRoutes.post('/change-password', requireAuth, async (c) => {
   const user = c.get('user');
-  const body = await c.req.json<{ currentPassword?: string; newPassword?: string }>().catch(() => null);
-  if (!body?.currentPassword || !body?.newPassword) return c.json({ error: 'Missing fields' }, 400);
-  if (body.newPassword.length < 8) return c.json({ error: 'Password min 8 chars' }, 400);
-  
+  const body = await c.req.json<{ currentPassword?: unknown; newPassword?: unknown }>().catch(() => null);
+  const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+  const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+  if (!currentPassword || !newPassword) return c.json({ error: 'Missing fields' }, 400);
+  if (newPassword.length < 8) return c.json({ error: 'Password min 8 chars' }, 400);
+
   const dbUser = db.select().from(users).where(eq(users.id, user.id)).get();
-  if (!dbUser || !verifyPassword(body.currentPassword, dbUser.passwordHash)) {
+  if (!dbUser || !verifyPassword(currentPassword, dbUser.passwordHash)) {
     return c.json({ error: 'Current password salah' }, 401);
   }
-  
-  db.update(users).set({ passwordHash: hashPassword(body.newPassword) }).where(eq(users.id, user.id)).run();
+
+  db.update(users).set({ passwordHash: hashPassword(newPassword) }).where(eq(users.id, user.id)).run();
   invalidateUserSessions(user.id, c.get('sessionToken'));
   return c.json({ ok: true });
 });

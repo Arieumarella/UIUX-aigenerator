@@ -111,6 +111,7 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
   const [stylePreset, setStylePreset] = useState(project.stylePreset || 'clean-saas');
   const [sharedLayout, setSharedLayout] = useState(project.sharedLayout || '');
   const [tokensDraft, setTokensDraft] = useState<Record<string, string>>(initialTokens);
+  const [rethemeBusy, setRethemeBusy] = useState(false);
   const [disabledIds, setDisabledIds] = useState<string[]>(initialDisabled);
 
   const { data: allSkills } = useQuery({
@@ -426,6 +427,48 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
                     </div>
                   );
                 })}
+              </div>
+
+              <div className="pt-3 border-t border-line space-y-2">
+                <p className="kf-label">Terapkan Tema ke Semua Screen (AI)</p>
+                <p className="text-xs text-fg-muted">
+                  Token di atas hanya mengubah live preview. Untuk mengubah warna/font/layout HTML asli di SEMUA screen, jalankan re-theme AI.
+                </p>
+                <button
+                  type="button"
+                  className="kf-btn-primary !py-2 !text-xs w-full"
+                  disabled={rethemeBusy || !tokensDraft || Object.keys(tokensDraft).length === 0}
+                  onClick={async () => {
+                    setRethemeBusy(true);
+                    try {
+                      await save.mutateAsync();
+                      await api.post(`/api/projects/${project.id}/retheme`, { tokens: tokensDraft });
+                      toast.info('Re-theme dimulai — semua screen akan diperbarui bertahap');
+                      // Poll sampai selesai, lalu refresh kanvas
+                      for (;;) {
+                        await new Promise((r) => setTimeout(r, 3000));
+                        const st = await api.get<{ status: string; completed?: number; total?: number }>(
+                          `/api/projects/${project.id}/retheme`,
+                        );
+                        if (st.status !== 'running') {
+                          if (st.status === 'completed') {
+                            qc.invalidateQueries({ queryKey: ['screens', project.id] });
+                            toast.success(`Re-theme selesai (${st.completed ?? 0}/${st.total ?? 0} screen)`);
+                          } else if (st.status !== 'idle') {
+                            toast.error(`Re-theme berakhir: ${st.status}`);
+                          }
+                          break;
+                        }
+                      }
+                    } catch (e) {
+                      toast.error(`Gagal memulai re-theme: ${(e as Error).message}`);
+                    } finally {
+                      setRethemeBusy(false);
+                    }
+                  }}
+                >
+                  {rethemeBusy ? 'Memulai…' : 'Terapkan ke Semua Screen (AI)'}
+                </button>
               </div>
             </div>
           )}

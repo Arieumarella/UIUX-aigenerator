@@ -7,9 +7,9 @@ export function sanitizePreviewHtml(html: string): string {
   if (!html?.trim()) return html;
   try {
     const doc = new DOMParser().parseFromString(html, 'text/html');
-    doc.querySelectorAll('script, iframe, object, embed, meta').forEach((el) => el.remove());
+    doc.querySelectorAll('script, iframe, object, embed, meta, animate, set, animatetransform, animatemotion, base, form').forEach((el) => el.remove());
 
-    const urlAttrs = ['href', 'src', 'action', 'formaction', 'xlink:href'];
+    const urlAttrs = ['href', 'src', 'action', 'formaction', 'xlink:href', 'srcset', 'poster'];
     doc.body.querySelectorAll('*').forEach((el) => {
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
@@ -19,7 +19,8 @@ export function sanitizePreviewHtml(html: string): string {
         }
         if (urlAttrs.includes(name)) {
           const val = attr.value.trim().toLowerCase();
-          if (val.startsWith('javascript:') || val.startsWith('vbscript:')) {
+          const compact = val.replace(/[\x00-\x20\x7f]+/g, '');
+          if (compact.startsWith('javascript:') || compact.startsWith('vbscript:')) {
             if (name === 'href') el.setAttribute('href', '#');
             else el.removeAttribute(attr.name);
           }

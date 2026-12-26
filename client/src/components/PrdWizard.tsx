@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
+import { toast } from '../lib/toast';
 import { waitForJob } from '../lib/jobs';
 import { useApp } from '../lib/store';
 import { PLATFORMS, STACKS, STYLE_PRESETS } from '../../../shared/constants';
@@ -267,6 +268,10 @@ export default function PrdWizard({
         description: first.description || '',
         htmlContent: gj.resultJson.trim(),
       });
+      // Auto-generate sisa screen via batch (paralel) — user tidak perlu buka satu-satu
+      await api
+        .post(`/api/ai/batch/${project.id}/start`, { fastMode })
+        .catch(() => toast.error('Gagal memulai pembuatan screen otomatis — buka screen lain secara manual'));
       markStage('design', 'done');
       await sleep(400);
       nav(`/project/${project.id}`);
