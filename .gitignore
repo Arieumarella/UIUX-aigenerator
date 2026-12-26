@@ -14,3 +14,6 @@ data.sqlite-wal
 *secret*
 *credential*
 config.local.*
+
+out.txt
+err.txt
