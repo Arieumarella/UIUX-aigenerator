@@ -97,8 +97,8 @@ npm start
 | Variabel | Default | Keterangan |
 |----------|---------|------------|
 | `PORT` | `3000` | Port HTTP server |
-| `KF_DATA_DIR` | `/data` | Direktori data utama (`Kodingin.db`, `uploads/`, `exports/`) |
-| `KF_DB_PATH` | `<KF_DATA_DIR>/Kodingin.db` | Lokasi file SQLite |
+| `KF_DATA_DIR` | `/data` | Direktori data utama (`kanvasforge.db`, `uploads/`, `exports/`) |
+| `KF_DB_PATH` | `<KF_DATA_DIR>/kanvasforge.db` | Lokasi file SQLite |
 | `KF_UPLOADS_DIR` | `<KF_DATA_DIR>/uploads` | Penyimpanan aset project |
 | `KF_EXPORT_DIR` | `<KF_DATA_DIR>/exports` | Cache file ZIP export sementara |
 | `KF_DIST_DIR` | `<cwd>/dist` | Hasil build static frontend Vite |
@@ -158,7 +158,7 @@ Kodingin menyediakan **MCP Server lengkap (`Kodingin-mcp`)** agar Hermes Agent d
 }
 ```
 
-Atur `KF_MCP_DIRECT=1` bila menjalankan stdio tanpa server HTTP terpisah. Tersedia juga MCP Prompts (`Kodingin-uiux-workflow`, `Kodingin-fullstack-workflow`) dan Resources (`Kodingin://catalogs`, `Kodingin://projects/...`).
+Atur `KF_MCP_DIRECT=1` bila menjalankan stdio tanpa server HTTP terpisah. Tersedia juga MCP Prompts (`kodingin-uiux-workflow`, `kodingin-fullstack-workflow`) dan Resources (`kodingin://catalogs`, `kodingin://projects/...`).
 
 ---
 
