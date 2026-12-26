@@ -1,4 +1,6 @@
-# KanvasForge
+# Kodingin
+
+<p align="left"><img src="client/public/logo-mark-192.png" alt="Kodingin" width="96" /></p>
 
 **Self-hosted AI UI/UX & Full-Stack Application Builder** — Desain antarmuka interaktif, kelola design tokens, dan bangun source code aplikasi full-stack multi-bahasa langsung dari browser, ringan untuk dijalankan di STB ARM64 (`mem_limit: 512m`).
 
@@ -31,6 +33,11 @@ Saat membuat project baru (atau mengubahnya nanti melalui **Pengaturan Project &
 - Pin Share Link dilindungi rate limiter per IP + token.
 - Zero local build pada hasil aplikasi user (server hanya memvalidasi manifest/file dan membungkus ZIP).
 - Maintenance SQLite otomatis saat startup & manual di **Settings → Backup & Restore**: pembersihan AI job lama (`>30 hari`) dengan tetap menjaga build aplikasi terakhir tiap project, pembersihan sesi kedaluwarsa, hapus cache ZIP sementara, `wal_checkpoint(TRUNCATE)`, serta `VACUUM`.
+
+### 5. Otomasi AI Lanjutan
+- **Auto-Generate Semua Screen**: cukup buat screen pertama di PRD Wizard — sisa screen dari sitemap langsung dirancang paralel oleh batch runner.
+- **Re-Theme AI Semua Screen**: ubah design tokens lalu jalankan re-theme AI untuk menerapkan ulang warna/font/layout ke HTML asli seluruh screen (dengan sanitasi output).
+- **Perbaiki Warning Build dengan AI**: setelah App Build selesai, warning validasi statis bisa diperbaiki otomatis oleh AI (hanya mem-patch file yang sudah ada, lalu divalidasi ulang).
 
 ---
 
@@ -90,8 +97,8 @@ npm start
 | Variabel | Default | Keterangan |
 |----------|---------|------------|
 | `PORT` | `3000` | Port HTTP server |
-| `KF_DATA_DIR` | `/data` | Direktori data utama (`kanvasforge.db`, `uploads/`, `exports/`) |
-| `KF_DB_PATH` | `<KF_DATA_DIR>/kanvasforge.db` | Lokasi file SQLite |
+| `KF_DATA_DIR` | `/data` | Direktori data utama (`Kodingin.db`, `uploads/`, `exports/`) |
+| `KF_DB_PATH` | `<KF_DATA_DIR>/Kodingin.db` | Lokasi file SQLite |
 | `KF_UPLOADS_DIR` | `<KF_DATA_DIR>/uploads` | Penyimpanan aset project |
 | `KF_EXPORT_DIR` | `<KF_DATA_DIR>/exports` | Cache file ZIP export sementara |
 | `KF_DIST_DIR` | `<cwd>/dist` | Hasil build static frontend Vite |
@@ -116,7 +123,7 @@ npm start
 
 ## Integrasi MCP Server (Hermes Agent)
 
-KanvasForge menyediakan **MCP Server lengkap (`kanvasforge-mcp`)** agar Hermes Agent dapat mengoperasikan seluruh alur aplikasi dari memilih mode (`uiux`/`fullstack`) dan stack per layer, kuesioner & PRD Wizard, mendesain screen Kanvas, hingga Full-Stack App Builder 4 tahap dan Share Link. Semua hasil langsung tersimpan di KanvasForge dan bisa dibuka di browser.
+Kodingin menyediakan **MCP Server lengkap (`Kodingin-mcp`)** agar Hermes Agent dapat mengoperasikan seluruh alur aplikasi dari memilih mode (`uiux`/`fullstack`) dan stack per layer, kuesioner & PRD Wizard, mendesain screen Kanvas, hingga Full-Stack App Builder 4 tahap dan Share Link. Semua hasil langsung tersimpan di Kodingin dan bisa dibuka di browser.
 
 1. Buka **Settings → Keamanan & MCP** (login Admin), lalu klik **Buat Token MCP** (atau atur env `KF_MCP_TOKEN`).
 2. Daftarkan server ke konfigurasi MCP Hermes Agent menggunakan salah satu transport berikut:
@@ -125,7 +132,7 @@ KanvasForge menyediakan **MCP Server lengkap (`kanvasforge-mcp`)** agar Hermes A
 ```json
 {
   "mcpServers": {
-    "kanvasforge": {
+    "Kodingin": {
       "url": "http://192.168.100.24:3000/mcp",
       "headers": {
         "Authorization": "Bearer kf_mcp_..."
@@ -139,7 +146,7 @@ KanvasForge menyediakan **MCP Server lengkap (`kanvasforge-mcp`)** agar Hermes A
 ```json
 {
   "mcpServers": {
-    "kanvasforge": {
+    "Kodingin": {
       "command": "node",
       "args": ["dist-server/server/mcp/stdio.js"],
       "env": {
@@ -151,7 +158,7 @@ KanvasForge menyediakan **MCP Server lengkap (`kanvasforge-mcp`)** agar Hermes A
 }
 ```
 
-Atur `KF_MCP_DIRECT=1` bila menjalankan stdio tanpa server HTTP terpisah. Tersedia juga MCP Prompts (`kanvasforge-uiux-workflow`, `kanvasforge-fullstack-workflow`) dan Resources (`kanvasforge://catalogs`, `kanvasforge://projects/...`).
+Atur `KF_MCP_DIRECT=1` bila menjalankan stdio tanpa server HTTP terpisah. Tersedia juga MCP Prompts (`Kodingin-uiux-workflow`, `Kodingin-fullstack-workflow`) dan Resources (`Kodingin://catalogs`, `Kodingin://projects/...`).
 
 ---
 
