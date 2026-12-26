@@ -1,4 +1,4 @@
-import { db } from '../db/index.js';
+import { db, sqlite } from '../db/index.js';
 import { skills, projects, screens } from '../db/schema.js';
 import { eq, asc } from 'drizzle-orm';
 import type { JobType } from '../../shared/types.js';
@@ -118,6 +118,7 @@ const FAST_MODE_SKILL_IDS = new Set([
 ]);
 
 export function detectProjectStackTags(project: {
+  projectType?: string;
   targetStack?: string;
   appStackPreset?: string;
   appConfigJson?: string;
@@ -126,15 +127,17 @@ export function detectProjectStackTags(project: {
   let cfg: { frontend?: string; backend?: string; database?: string; orm?: string } = {};
   if (project.appConfigJson) {
     try {
-      cfg = JSON.parse(project.appConfigJson) as typeof cfg;
+      const parsed = JSON.parse(project.appConfigJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cfg = parsed as typeof cfg;
     } catch {
       cfg = {};
     }
   }
 
+  const usePreset = project.projectType !== 'uiux';
   const fe = `${cfg.frontend || ''} ${project.targetStack || ''}`.toLowerCase();
-  const be = `${cfg.backend || ''} ${project.appStackPreset || ''}`.toLowerCase();
-  const dbText = `${cfg.database || ''} ${project.appStackPreset || ''}`.toLowerCase();
+  const be = `${cfg.backend || (usePreset ? project.appStackPreset || '' : '')}`.toLowerCase();
+  const dbText = `${cfg.database || (usePreset ? project.appStackPreset || '' : '')}`.toLowerCase();
   const orm = `${cfg.orm || ''}`.toLowerCase();
   const all = `${fe} ${be} ${dbText} ${orm}`;
 
@@ -162,7 +165,7 @@ export function detectProjectStackTags(project: {
   if (/\blaravel\b|\beloquent\b/.test(all)) tags.add('stack:laravel');
   if (/codeigniter\s*4|\bci4\b/.test(all)) tags.add('stack:ci4');
   if (/codeigniter\s*3|\bci3\b/.test(all)) tags.add('stack:ci3');
-  if (/\b(golang|gin|fiber|echo|chi|gorm|sqlc|templ)\b|\bgo\s*\(/.test(all) || /\bgo\b/.test(be)) tags.add('stack:go');
+  if (/\b(golang|gin|fiber|echo|chi|gorm|sqlc|templ)\b|\bgo\s*\(/.test(all) || (!be.includes('pocketbase') && /\bgo\b/.test(be))) tags.add('stack:go');
   if (/\b(rust|axum|actix|rocket|sqlx|seaorm|diesel)\b/.test(all)) tags.add('stack:rust');
   if (/\b(python|fastapi|django|flask|sqlalchemy|beanie)\b/.test(all)) tags.add('stack:python');
   if (/\b(node\.js|hono|express|fastify|nestjs|adonis|elysia|drizzle|prisma)\b/.test(be + ' ' + orm)) {
@@ -293,16 +296,13 @@ export function composeSystemPrompt(
       if (Object.keys(tokens).length) {
         parts.push(`## Design Tokens\n${JSON.stringify(tokens)}`);
       }
-      if (extra?.screenContext) parts.push(`## Context\n${extra.screenContext}`);
-      if (extra?.assetManifest) parts.push(`## Asset Manifest\n${extra.assetManifest}`);
       for (const id of parseJsonArray(project.disabledSkillIdsJson, [])) {
         disabled.add(id);
       }
     }
-  } else {
-    if (extra?.screenContext) parts.push(`## Context\n${extra.screenContext}`);
-    if (extra?.assetManifest) parts.push(`## Asset Manifest\n${extra.assetManifest}`);
   }
+  if (extra?.screenContext) parts.push(`## Context\n${extra.screenContext}`);
+  if (extra?.assetManifest) parts.push(`## Asset Manifest\n${extra.assetManifest}`);
 
   const activeContexts = detectScreenContexts(hint);
   for (const st of stackTags) activeContexts.add(st);
@@ -417,17 +417,23 @@ export function extractDna(htmls: string[]): string {
 
 /** Auto-populate project DNA once the first screen HTML exists. */
 export function ensureProjectDna(projectId: string) {
-  const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
-  if (!project || project.projectDnaHtml?.trim()) return;
-  const rows = db
-    .select()
-    .from(screens)
-    .where(eq(screens.projectId, projectId))
-    .orderBy(asc(screens.orderIndex))
-    .all()
-    .filter((s) => s.htmlContent?.trim());
-  if (!rows.length) return;
-  const dna = extractDna(rows.map((r) => r.htmlContent));
-  db.update(projects).set({ projectDnaHtml: dna, updatedAt: Date.now() }).where(eq(projects.id, projectId)).run();
-  db.update(screens).set({ isDnaSource: 1 }).where(eq(screens.id, rows[0].id)).run();
+  sqlite.transaction(() => {
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project || project.projectDnaHtml?.trim()) return;
+    const rows = db
+      .select()
+      .from(screens)
+      .where(eq(screens.projectId, projectId))
+      .orderBy(asc(screens.orderIndex))
+      .all()
+      .filter((s) => s.htmlContent?.trim());
+    if (!rows.length) return;
+    const dna = extractDna(rows.map((r) => r.htmlContent));
+    const upd = sqlite
+      .prepare("UPDATE projects SET project_dna_html = ?, updated_at = ? WHERE id = ? AND (project_dna_html IS NULL OR TRIM(project_dna_html) = '')")
+      .run(dna, Date.now(), projectId);
+    if (upd.changes > 0) {
+      db.update(screens).set({ isDnaSource: 1 }).where(eq(screens.id, rows[0].id)).run();
+    }
+  })();
 }

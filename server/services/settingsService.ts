@@ -3,7 +3,7 @@ import { db, nowMs } from '../db/index.js';
 import { settings } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import type { RouterConfig } from '../../shared/types.js';
-import { decryptSecret, encryptSecret } from './crypto.js';
+import { decryptSecret, encryptSecret, tryDecryptSecret } from './crypto.js';
 
 const DEFAULT_ROUTER: RouterConfig = {
   baseUrl: 'http://127.0.0.1:20128/v1',
@@ -52,14 +52,39 @@ export function setSetting(key: string, value: unknown) {
 
 export function getRouterConfig(): RouterConfig {
   const saved = getSetting<Partial<RouterConfig>>('router_config');
-  const merged = { ...DEFAULT_ROUTER, ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}) };
-  merged.apiKey = decryptSecret(typeof merged.apiKey === 'string' ? merged.apiKey : '');
-  return merged;
+  const src = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  const strOr = (v: unknown, fb: string) => (typeof v === 'string' ? v : fb);
+  const numOr = (v: unknown, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
+  const rawKey = typeof src.apiKey === 'string' ? src.apiKey : '';
+  const dec = tryDecryptSecret(rawKey);
+  if (dec.failed) {
+    console.error('[settings] Gagal mendekripsi router_config.apiKey (periksa KF_MASTER_KEY / .kf-secret)');
+  }
+  return {
+    baseUrl: strOr(src.baseUrl, DEFAULT_ROUTER.baseUrl),
+    apiKey: dec.value,
+    architectModel: strOr(src.architectModel, DEFAULT_ROUTER.architectModel),
+    designerModel: strOr(src.designerModel, DEFAULT_ROUTER.designerModel),
+    patcherModel: strOr(src.patcherModel, DEFAULT_ROUTER.patcherModel),
+    compilerModel: strOr(src.compilerModel, DEFAULT_ROUTER.compilerModel),
+    fallbackModel: strOr(src.fallbackModel, DEFAULT_ROUTER.fallbackModel),
+    visionModel: strOr(src.visionModel, DEFAULT_ROUTER.visionModel || ''),
+    maxTokens: numOr(src.maxTokens, DEFAULT_ROUTER.maxTokens),
+    temperature: numOr(src.temperature, DEFAULT_ROUTER.temperature),
+  };
 }
 
 export function saveRouterConfig(cfg: Partial<RouterConfig>) {
-  const next = { ...DEFAULT_ROUTER, ...cfg };
-  next.apiKey = encryptSecret(typeof next.apiKey === 'string' ? next.apiKey : '');
+  const rawSaved = getSetting<Partial<RouterConfig>>('router_config');
+  const savedObj = rawSaved && typeof rawSaved === 'object' && !Array.isArray(rawSaved) ? rawSaved : {};
+  const prevEncKey = typeof savedObj.apiKey === 'string' ? savedObj.apiKey : '';
+  const next = { ...DEFAULT_ROUTER, ...savedObj, ...cfg };
+  // Preserve existing encrypted secret when caller omits apiKey (prevents silent wipe on partial update or decrypt failure).
+  if (cfg.apiKey === undefined) {
+    next.apiKey = prevEncKey;
+  } else {
+    next.apiKey = encryptSecret(typeof cfg.apiKey === 'string' ? cfg.apiKey : '');
+  }
   setSetting('router_config', next);
 }
 
@@ -112,11 +137,13 @@ export function getMcpTokenInfo(): {
   source: 'env' | 'db' | 'none';
   rawToken: string;
 } {
+  const maskToken = (tok: string) =>
+    tok.length >= 24 ? `${tok.slice(0, 7)}...${tok.slice(-4)}` : 'kf_mcp_****';
   const envToken = (process.env.KF_MCP_TOKEN || '').trim();
   if (envToken) {
     return {
       hasToken: true,
-      maskedToken: envToken.length > 10 ? `${envToken.slice(0, 7)}...${envToken.slice(-4)}` : 'kf_mcp_****',
+      maskedToken: maskToken(envToken),
       source: 'env',
       rawToken: envToken,
     };
@@ -128,7 +155,7 @@ export function getMcpTokenInfo(): {
   }
   return {
     hasToken: true,
-    maskedToken: dbToken.length > 10 ? `${dbToken.slice(0, 7)}...${dbToken.slice(-4)}` : 'kf_mcp_****',
+    maskedToken: maskToken(dbToken),
     source: 'db',
     rawToken: dbToken,
   };
@@ -148,7 +175,7 @@ export function verifyMcpToken(candidate: string | null | undefined): boolean {
   const clean = (candidate || '').trim();
   if (!clean) return false;
   const envToken = (process.env.KF_MCP_TOKEN || '').trim();
-  if (envToken && safeEqualText(clean, envToken)) return true;
+  if (envToken) return safeEqualText(clean, envToken);
   const enc = getSetting<string>('mcp_token_enc') || '';
   const dbToken = enc ? decryptSecret(enc).trim() : '';
   return Boolean(dbToken && safeEqualText(clean, dbToken));

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { db, nowMs } from '../db/index.js';
 import { projects, screens } from '../db/schema.js';
 import type { ScreenPlanItem } from '../../shared/types.js';
@@ -217,7 +217,7 @@ async function runBatch(
     const maxTokens = Math.max(12288, cfg.maxTokens);
     let anyFailed = false;
     let batchGroupShell = '';
-    const baseOrderIndex = existingRows.reduce((max, s) => Math.max(max, s.orderIndex ?? -1), 0) + 1;
+    const baseOrderIndex = existingRows.reduce((max, s) => Math.max(max, s.orderIndex ?? -1), -1) + 1;
 
     const refreshCurrentTitle = () => {
       const running = state.steps.filter((s) => s.status === 'running').map((s) => s.title);
@@ -239,7 +239,8 @@ async function runBatch(
       refreshCurrentTitle();
 
       try {
-        const latestProj = db.select().from(projects).where(eq(projects.id, projectId)).get()!;
+        const latestProj = db.select().from(projects).where(eq(projects.id, projectId)).get();
+        if (!latestProj) return;
         const sys = composeSystemPrompt('generate_screen', projectId, undefined, {
           assetManifest: manifest,
           fastMode,
@@ -294,14 +295,16 @@ async function runBatch(
           }
         }
 
-        if (signal.aborted) return;
+        if (signal.aborted) {
+          step.status = 'pending';
+          return;
+        }
 
         const cur = db
-          .select()
+          .select({ id: screens.id })
           .from(screens)
-          .where(eq(screens.projectId, projectId))
-          .all()
-          .find((s) => s.slug === item.slug);
+          .where(and(eq(screens.projectId, projectId), eq(screens.slug, item.slug)))
+          .get();
 
         if (cur) {
           db.update(screens)
@@ -328,7 +331,10 @@ async function runBatch(
         step.status = 'done';
         state.completed = state.steps.filter((s) => s.status === 'done').length;
       } catch (err) {
-        if (signal.aborted) return;
+        if (signal.aborted) {
+          step.status = 'pending';
+          return;
+        }
         anyFailed = true;
         step.status = 'failed';
         step.error = String((err as Error)?.message || err).slice(0, 300);
@@ -342,7 +348,8 @@ async function runBatch(
       .filter((i) => i >= 0);
 
     // Stage 1: Build anchor screen sequentially when Project DNA or group shell is not yet extracted
-    project = db.select().from(projects).where(eq(projects.id, projectId)).get()!;
+    project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) return;
     if (
       pendingIndices.length > 0 &&
       !signal.aborted &&

@@ -7,7 +7,7 @@ import type {
   SnapshotRow, ComponentItemRow,
 } from '../lib/api';
 import { useApp, useCanvas } from '../lib/store';
-import { useJobPoll, waitForJob } from '../lib/jobs';
+import { parseAiJson, useJobPoll, waitForJob } from '../lib/jobs';
 import CanvasBoard from '../components/CanvasBoard';
 import WorkspaceHeader, { type WorkspaceViewMode } from '../components/workspace/WorkspaceHeader';
 import ScreensSidebar, { type MultiGenDraft } from '../components/workspace/ScreensSidebar';
@@ -29,16 +29,7 @@ const VisionModal = lazy(() => import('../components/workspace/VisionModal'));
 const StreamingPreviewBoard = lazy(() => import('../components/workspace/StreamingPreviewBoard'));
 const AppBuildModal = lazy(() => import('../components/workspace/AppBuildModal'));
 
-function parseAiJsonClient(raw: string): unknown {
-  let text = raw.trim();
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fence) text = fence[1].trim();
-  const start = text.search(/[[{]/);
-  if (start > 0) text = text.slice(start);
-  const last = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
-  if (last !== -1) text = text.slice(0, last + 1);
-  return JSON.parse(text);
-}
+const parseAiJsonClient = parseAiJson;
 
 export default function Workspace() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -78,13 +69,16 @@ export default function Workspace() {
   const [diffSnapshot, setDiffSnapshot] = useState<SnapshotRow | null>(null);
   const [liveTokens, setLiveTokens] = useState<Record<string, string> | null>(null);
   const [navSlugs, setNavSlugs] = useState<string[]>([]);
-  const [redoStack, setRedoStack] = useState<Record<string, { html: string; label: string }[]>>({});
+  const [redoStack, setRedoStack] = useState<Record<string, { html: string; statesJson: string; label: string }[]>>({});
+  const undoingRef = useRef(false);
+  const activeScreenIdRef = useRef<string | undefined>(undefined);
+  const activeProjectIdRef = useRef<string | undefined>(projectId);
   const [multiGenOpen, setMultiGenOpen] = useState(false);
   const [planBusy, setPlanBusy] = useState(false);
   const [plannedDraft, setPlannedDraft] = useState<MultiGenDraft | null>(null);
   const planAbortRef = useRef<AbortController | null>(null);
 
-  const { data: project } = useQuery({
+  const { data: project, isError: projectError, error: projectErrObj } = useQuery({
     queryKey: ['project', projectId],
     queryFn: () => api.get<ProjectFull>(`/api/projects/${projectId}`),
     enabled: !!projectId,
@@ -111,6 +105,8 @@ export default function Workspace() {
   });
 
   const activeScreen = screens?.find((s) => s.id === canvas.activeScreenId) || screens?.[0];
+  activeScreenIdRef.current = activeScreen?.id;
+  activeProjectIdRef.current = projectId;
 
   const { data: snapshots } = useQuery({
     queryKey: ['snaps', activeScreen?.id],
@@ -163,6 +159,36 @@ export default function Workspace() {
     setDirectEdit(null);
   }, [activeScreen?.id]);
 
+  useEffect(() => {
+    canvas.setMode('preview');
+    canvas.setLintIssues([]);
+    canvas.setHighlight(null);
+    canvas.setActiveStateName(null);
+    prevBatchStatus.current = 'idle';
+    prevBatchCompleted.current = 0;
+    setLiveTokens(null);
+    setRedoStack({});
+    setActiveJob(null);
+    setPollOnlyJobId(null);
+    setStreamingJob(null);
+    setJobDone(null);
+    setPlannedDraft(null);
+    setMultiGenOpen(false);
+    setAppBuildOpen(false);
+    setPrdOpen(false);
+    setCodeOpen(false);
+    setVariationsOpen(false);
+    setPresentOpen(false);
+    setTokensOpen(false);
+    setVisionOpen(false);
+    setDiffSnapshot(null);
+    setAddScreenOpen(false);
+    return () => {
+      planAbortRef.current?.abort();
+      streamAbortRef.current?.abort();
+    };
+  }, [projectId]);
+
   const tokens = useMemo(() => {
     if (liveTokens) return liveTokens;
     try {
@@ -209,10 +235,13 @@ export default function Workspace() {
       }
       if (msg.type === 'KF_LINT_RESULT' && 'issues' in msg) {
         canvas.setLintIssues(msg.issues);
-        if (canEdit && activeScreen && JSON.stringify(msg.issues) !== activeScreen.lintReportJson) {
-          api.put(`/api/projects/${projectId}/screens/${activeScreen.id}`, {
-            lintReportJson: JSON.stringify(msg.issues),
-          });
+        const serialized = JSON.stringify(msg.issues);
+        if (canEdit && activeScreen && serialized !== activeScreen.lintReportJson) {
+          api
+            .put(`/api/projects/${projectId}/screens/${activeScreen.id}`, {
+              lintReportJson: serialized,
+            })
+            .catch(() => {});
         }
       }
       if (msg.type === 'KF_PIN_ELEMENT' && 'uid' in msg) {
@@ -280,6 +309,12 @@ export default function Workspace() {
       qc.invalidateQueries({ queryKey: ['screens', projectId] });
     },
     setJobStream,
+    (err) => {
+      setActiveJob(null);
+      setPollOnlyJobId(null);
+      setStreamingJob(null);
+      toast.error(`Koneksi job AI terputus: ${(err as Error)?.message || err}`);
+    },
   );
 
   const runAndWait = async (
@@ -315,12 +350,16 @@ export default function Workspace() {
       }
       return job;
     } finally {
-      setActiveJob(null);
-      setStreamingJob(null);
+      if (streamAbortRef.current === ctrl) {
+        setActiveJob(null);
+        setStreamingJob(null);
+      }
     }
   };
 
   const startJob = async (jobType: string, input: Record<string, unknown>) => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
     setJobDone(null);
     setJobStream('');
     setTab('ai');
@@ -403,7 +442,13 @@ export default function Workspace() {
   const extractPlan = useMutation({
     mutationFn: async () => {
       const job = await runAndWait('extract_plan', 'Sitemap PRD', {});
-      const plan = JSON.parse(job.resultJson!) as { screens: ScreenPlanItem[]; shared_layout?: string };
+      const plan = parseAiJsonClient(job.resultJson || '') as {
+        screens?: ScreenPlanItem[];
+        shared_layout?: string;
+      };
+      if (!Array.isArray(plan?.screens) || !plan.screens.length) {
+        throw new Error('AI tidak mengembalikan daftar screen yang valid');
+      }
       await api.put(`/api/projects/${projectId}`, {
         sitemapJson: JSON.stringify(plan.screens),
         sharedLayout: plan.shared_layout || '',
@@ -421,6 +466,9 @@ export default function Workspace() {
 
   const generateScreen = useMutation({
     mutationFn: async (item: ScreenPlanItem) => {
+      if (screens?.some((s) => s.slug === item.slug)) {
+        throw new Error(`Screen dengan slug "${item.slug}" sudah ada`);
+      }
       setAddScreenOpen(false);
       const plan = sitemap.length ? sitemap : [item];
       const html = await designFor(item.slug, item.title, item.description || '', plan);
@@ -541,12 +589,14 @@ export default function Workspace() {
         qc.invalidateQueries({ queryKey: ['project', projectId] }),
       ]);
       if (applied.batchStarted) {
-        await refetchBatch();
+        if (activeProjectIdRef.current === projectId) await refetchBatch();
         toast.success(
           `${applied.createdScreens?.length || 1} screen baru ditambahkan ke daftar & sedang dirancang paralel…`,
         );
       } else if (applied.createdScreens?.length) {
-        canvas.setActiveScreen(applied.createdScreens[0].id);
+        if (activeProjectIdRef.current === projectId) {
+          canvas.setActiveScreen(applied.createdScreens[0].id);
+        }
         toast.success(applied.reply || `${applied.createdScreens.length} screen baru berhasil ditambahkan`);
       } else {
         toast.success(applied.reply || 'Desain diperbarui lewat AI Chat');
@@ -583,10 +633,15 @@ export default function Workspace() {
 
   const restoreSnapshot = async (snapId: string) => {
     if (!activeScreen) return;
-    await api.post(`/api/projects/${projectId}/screens/${activeScreen.id}/snapshots/${snapId}/restore`);
-    qc.invalidateQueries({ queryKey: ['screens', projectId] });
-    qc.invalidateQueries({ queryKey: ['snaps', activeScreen.id] });
-    toast.success('Versi snapshot dipulihkan');
+    try {
+      await api.post(`/api/projects/${projectId}/screens/${activeScreen.id}/snapshots/${snapId}/restore`);
+      qc.invalidateQueries({ queryKey: ['screens', projectId] });
+      qc.invalidateQueries({ queryKey: ['snaps', activeScreen.id] });
+      toast.success('Versi snapshot dipulihkan');
+    } catch (e) {
+      toast.error(`Gagal memulihkan snapshot: ${(e as Error).message}`);
+      throw e;
+    }
   };
 
   // ---- Undo / Redo ----
@@ -594,35 +649,69 @@ export default function Workspace() {
   const canRedo = canEdit && !!activeScreen && (redoStack[activeScreen.id]?.length || 0) > 0;
 
   const handleUndo = useCallback(async () => {
-    if (!canUndo || !activeScreen || !snapshots?.length) return;
-    const latest = snapshots[0];
-    setRedoStack((prev) => ({
-      ...prev,
-      [activeScreen.id]: [...(prev[activeScreen.id] || []), { html: activeScreen.htmlContent, label: latest.label }],
-    }));
-    await api.put(`/api/projects/${projectId}/screens/${activeScreen.id}`, { htmlContent: latest.htmlContent });
-    await api.del(`/api/projects/${projectId}/screens/${activeScreen.id}/snapshots/${latest.id}`);
-    qc.invalidateQueries({ queryKey: ['screens', projectId] });
-    qc.invalidateQueries({ queryKey: ['snaps', activeScreen.id] });
-    toast.info(`Undo: ${latest.label}`);
+    if (!canUndo || !activeScreen || !snapshots?.length || undoingRef.current) return;
+    // Skip duplicate manual snapshots whose content matches the current screen so Undo never deadlocks.
+    const target = snapshots.find(
+      (s) => s.htmlContent !== activeScreen.htmlContent || s.statesJson !== activeScreen.statesJson,
+    );
+    if (!target) {
+      toast.info('Semua snapshot sama dengan versi saat ini');
+      return;
+    }
+    undoingRef.current = true;
+    const prevHtml = activeScreen.htmlContent;
+    const prevStatesJson = activeScreen.statesJson;
+    const screenId = activeScreen.id;
+    try {
+      await api.put(`/api/projects/${projectId}/screens/${screenId}`, {
+        htmlContent: target.htmlContent,
+        statesJson: target.statesJson,
+      });
+      // Push redo entry before deleting snapshots so redo isn't lost if a snapshot DELETE fails.
+      setRedoStack((prev) => ({
+        ...prev,
+        [screenId]: [...(prev[screenId] || []), { html: prevHtml, statesJson: prevStatesJson, label: target.label }],
+      }));
+      const targetIdx = snapshots.indexOf(target);
+      for (const s of snapshots.slice(0, targetIdx + 1)) {
+        await api.del(`/api/projects/${projectId}/screens/${screenId}/snapshots/${s.id}`).catch(() => {});
+      }
+      qc.invalidateQueries({ queryKey: ['screens', projectId] });
+      qc.invalidateQueries({ queryKey: ['snaps', screenId] });
+      toast.info(`Undo: ${target.label}`);
+    } catch (e) {
+      qc.invalidateQueries({ queryKey: ['screens', projectId] });
+      qc.invalidateQueries({ queryKey: ['snaps', screenId] });
+      toast.error(`Undo gagal: ${(e as Error).message}`);
+    } finally {
+      undoingRef.current = false;
+    }
   }, [canUndo, activeScreen, snapshots, projectId, qc]);
 
   const handleRedo = useCallback(async () => {
-    if (!canRedo || !activeScreen) return;
+    if (!canRedo || !activeScreen || undoingRef.current) return;
     const stack = redoStack[activeScreen.id] || [];
     const item = stack[stack.length - 1];
     if (!item) return;
-    setRedoStack((prev) => ({
-      ...prev,
-      [activeScreen.id]: stack.slice(0, -1),
-    }));
-    await api.put(`/api/projects/${projectId}/screens/${activeScreen.id}`, {
-      htmlContent: item.html,
-      snapshotLabel: item.label || 'redo',
-    });
-    qc.invalidateQueries({ queryKey: ['screens', projectId] });
-    qc.invalidateQueries({ queryKey: ['snaps', activeScreen.id] });
-    toast.info('Redo diterapkan');
+    undoingRef.current = true;
+    try {
+      await api.put(`/api/projects/${projectId}/screens/${activeScreen.id}`, {
+        htmlContent: item.html,
+        statesJson: item.statesJson,
+        snapshotLabel: item.label || 'redo',
+      });
+      setRedoStack((prev) => ({
+        ...prev,
+        [activeScreen.id]: (prev[activeScreen.id] || []).slice(0, -1),
+      }));
+      qc.invalidateQueries({ queryKey: ['screens', projectId] });
+      qc.invalidateQueries({ queryKey: ['snaps', activeScreen.id] });
+      toast.info('Redo diterapkan');
+    } catch (e) {
+      toast.error(`Redo gagal: ${(e as Error).message}`);
+    } finally {
+      undoingRef.current = false;
+    }
   }, [canRedo, activeScreen, redoStack, projectId, qc]);
 
   const startBatchBuild = async () => {
@@ -854,6 +943,7 @@ export default function Workspace() {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable || e.altKey) return;
+      if (addScreenOpen || prdOpen || codeOpen || variationsOpen || presentOpen || tokensOpen || visionOpen || appBuildOpen || diffSnapshot) return;
 
       if (e.ctrlKey || e.metaKey) {
         const lower = e.key.toLowerCase();
@@ -896,7 +986,22 @@ export default function Workspace() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canvas.zoom, canEdit, handleUndo, handleRedo, screens]);
+  }, [
+    canvas.zoom,
+    canEdit,
+    handleUndo,
+    handleRedo,
+    screens,
+    addScreenOpen,
+    prdOpen,
+    codeOpen,
+    variationsOpen,
+    presentOpen,
+    tokensOpen,
+    visionOpen,
+    appBuildOpen,
+    diffSnapshot,
+  ]);
 
   const commentsForScreen = (comments || []).filter((c) => c.screenId === activeScreen?.id);
   const batchBusy = batchState?.status === 'running';
@@ -910,6 +1015,18 @@ export default function Workspace() {
     [batchState],
   );
   const canPresent = !!(screens && screens.some((s) => s.htmlContent?.trim()));
+
+  if (projectError) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 h-full bg-canvas text-sm text-fg-muted p-6 text-center">
+        <p className="font-semibold text-fg">Gagal memuat project</p>
+        <p className="text-xs max-w-md">{(projectErrObj as Error)?.message || 'Project tidak ditemukan atau akses ditolak.'}</p>
+        <button type="button" className="kf-btn-outline !text-xs" onClick={() => nav('/dashboard')}>
+          Kembali ke Dashboard
+        </button>
+      </div>
+    );
+  }
 
   if (!project) {
     return (

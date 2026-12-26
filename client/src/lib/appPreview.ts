@@ -1,6 +1,6 @@
 import type { AppSpec } from '../../../shared/types';
 import { buildFontsHeadTags } from '../../../shared/fonts';
-import { sanitizePreviewHtml } from './sanitizeHtml';
+import { formatTokensCss, sanitizePreviewHtml } from './sanitizeHtml';
 import type { ScreenRow } from './api';
 
 export interface GeneratedFileItem {
@@ -36,10 +36,16 @@ function sampleForExpr(expr: string): string {
 
 function findFileByHint(files: GeneratedFileItem[], hint: string): GeneratedFileItem | undefined {
   const norm = hint.replace(/['"]/g, '').replace(/\./g, '/').trim().toLowerCase();
-  return files.find((f) => {
-    const p = f.path.toLowerCase();
-    return p.includes(norm) || p.endsWith(`${norm}.blade.php`) || p.endsWith(`${norm}.php`) || p.endsWith(`${norm}.html`);
-  });
+  return (
+    files.find((f) => {
+      const p = f.path.toLowerCase();
+      return p.endsWith(`/${norm}.blade.php`) || p === `${norm}.blade.php` || p.endsWith(`/${norm}.php`) || p === `${norm}.php` || p.endsWith(`/${norm}.html`) || p === `${norm}.html`;
+    }) ||
+    files.find((f) => {
+      const p = f.path.toLowerCase();
+      return p.endsWith(`/${norm}`) || p === norm;
+    })
+  );
 }
 
 function repeatBlock(inner: string, times = 2): string {
@@ -47,7 +53,8 @@ function repeatBlock(inner: string, times = 2): string {
 }
 
 function renderBladeToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[]): string {
-  let html = file.content;
+  // Strip Blade comments FIRST so commented-out @extends/@include/@foreach do not execute.
+  let html = file.content.replace(/\{\{--[\s\S]*?--\}\}/g, '');
 
   // Resolve @extends('layouts.app') + @section('content')
   const extMatch = html.match(/@extends\(\s*['"]([^'"]+)['"]\s*\)/);
@@ -55,25 +62,24 @@ function renderBladeToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[
     const layout = findFileByHint(allFiles, extMatch[1]);
     const secMatch = html.match(/@section\(\s*['"]content['"]\s*\)([\s\S]*?)(?:@endsection|@stop)/);
     if (layout && secMatch) {
-      html = layout.content.replace(/@yield\(\s*['"]content['"][^)]*\)/g, secMatch[1]);
+      html = layout.content.replace(/\{\{--[\s\S]*?--\}\}/g, '').replace(/@yield\(\s*['"]content['"][^)]*\)/g, secMatch[1]);
     }
   }
 
   // Expand @include('partials.nav')
   html = html.replace(/@include\(\s*['"]([^'"]+)['"][^)]*\)/g, (_m, ref: string) => {
-    return findFileByHint(allFiles, ref)?.content || '';
+    return (findFileByHint(allFiles, ref)?.content || '').replace(/\{\{--[\s\S]*?--\}\}/g, '');
   });
 
-  // Expand @foreach(...) ... @endforeach twice
-  html = html.replace(/@foreach\s*\([^)]*\)([\s\S]*?)@endforeach/g, (_m, inner: string) => repeatBlock(inner, 2));
-  html = html.replace(/@forelse\s*\([^)]*\)([\s\S]*?)(?:@empty[\s\S]*?)?@endforelse/g, (_m, inner: string) => repeatBlock(inner, 2));
+  // Expand @foreach(...) ... @endforeach twice (supports nested parens like collect($items))
+  html = html.replace(/@foreach\s*\((?:[^()]|\([^()]*\))*\)([\s\S]*?)@endforeach/g, (_m, inner: string) => repeatBlock(inner, 2));
+  html = html.replace(/@forelse\s*\((?:[^()]|\([^()]*\))*\)([\s\S]*?)(?:@empty[\s\S]*?)?@endforelse/g, (_m, inner: string) => repeatBlock(inner, 2));
 
-  // Strip Blade directives
+  // Strip Blade directives (supports one level of nested parens like auth()->check())
   html = html
     .replace(/@(?:csrf|method\([^)]*\)|vite\([^)]*\)|section\([^)]*\)|endsection|stop|show|yield\([^)]*\)|stack\([^)]*\)|push\([^)]*\)|endpush)/g, '')
-    .replace(/@(?:if|elseif|unless|auth|guest|can|cannot|isset|empty)\s*\([^)]*\)/g, '')
-    .replace(/@(?:else|endif|endunless|endauth|endguest|endcan|endcannot|endisset|endempty)/g, '')
-    .replace(/\{\{--[\s\S]*?--\}\}/g, '')
+    .replace(/@(?:if|elseif|unless|auth|guest|can|cannot|isset|empty)\s*\((?:[^()]|\([^()]*\))*\)/g, '')
+    .replace(/@(?:else|endif|endunless|endauth|endguest|endcan|endcannot|endisset|endempty|endforeach|endforelse)/g, '')
     .replace(/\{!!\s*([^}]+)\s*!!\}/g, (_m, expr: string) => sampleForExpr(expr))
     .replace(/\{\{\s*([^}]+)\s*\}\}/g, (_m, expr: string) => sampleForExpr(expr));
 
@@ -98,25 +104,40 @@ function renderPhpViewToHtml(file: GeneratedFileItem, allFiles: GeneratedFileIte
     return findFileByHint(allFiles, ref)?.content || '';
   });
 
-  // Replace echo / short-echo tags
+  // Replace echo / short-echo tags (allows ternary `?` and null-coalescing `??` inside `<?= ... ?>`)
   html = html
-    .replace(/<\?=\s*([^?]+?)\s*\?>/g, (_m, expr: string) => sampleForExpr(expr))
-    .replace(/<\?php\s+echo\s+([^;]+);?\s*\?>/gi, (_m, expr: string) => sampleForExpr(expr))
+    .replace(/<\?=\s*([\s\S]*?)\s*\?>/g, (_m, expr: string) => sampleForExpr(expr))
+    .replace(/<\?php\s+echo\s+([\s\S]*?);?\s*\?>/gi, (_m, expr: string) => sampleForExpr(expr))
     .replace(/<\?(?:php)?[\s\S]*?\?>/g, '');
 
   return html;
 }
 
 function extractBalancedReturnJsx(src: string): string {
-  const matches = [...src.matchAll(/return\s*\(\s*(<[A-Za-z][^]*)/g)];
-  if (!matches.length) return '';
+  const matches = [...src.matchAll(/return\s*\(\s*(<(?:[A-Za-z]|>)[^]*)/g)];
+  if (!matches.length) {
+    const plain = [...src.matchAll(/return\s+(<(?:[A-Za-z]|>)[\s\S]*?>)\s*(?:;|\r?\n\s*\})/g)];
+    return plain.length ? plain[plain.length - 1][1].trim() : '';
+  }
   const tail = matches[matches.length - 1][1];
   let depth = 1;
   let i = 0;
+  let quote: string | null = null;
   for (; i < tail.length; i++) {
     const ch = tail[i];
-    if (ch === '(') depth++;
-    else if (ch === ')') {
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
       depth--;
       if (depth === 0) break;
     }
@@ -124,12 +145,77 @@ function extractBalancedReturnJsx(src: string): string {
   return tail.slice(0, i).trim();
 }
 
+function stripJsxEventHandlers(src: string): string {
+  let out = '';
+  let i = 0;
+  let inTag = false;
+  let quote: string | null = null;
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) out += src[++i];
+      else if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '<') {
+      inTag = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '>') {
+      inTag = false;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (inTag && (ch === '"' || ch === "'")) {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (inTag && /\s/.test(ch)) {
+      const m = src.slice(i).match(/^\s+on[A-Z][a-zA-Z]*=\{/);
+      if (m) {
+        let j = i + m[0].length;
+        let depth = 1;
+        let hQuote: string | null = null;
+        while (j < src.length && depth > 0) {
+          const hch = src[j];
+          if (hQuote) {
+            if (hch === '\\') {
+              j += 2;
+              continue;
+            }
+            if (hch === hQuote) hQuote = null;
+          } else if (hch === '"' || hch === "'" || hch === '`') {
+            hQuote = hch;
+          } else if (hch === '{') {
+            depth++;
+          } else if (hch === '}') {
+            depth--;
+          }
+          j++;
+        }
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[]): string {
   let jsx = extractBalancedReturnJsx(file.content);
   if (!jsx) return '';
 
-  // Inline simple local layout/component self-closing tags like <Navbar /> or <Sidebar />
-  jsx = jsx.replace(/<([A-Z][A-Za-z0-9]*)\s*(?:[^/>]*)\/>/g, (_m, compName: string) => {
+  // Inline simple local layout/component self-closing tags like <Navbar logo="/logo.png" /> or <Sidebar />
+  jsx = jsx.replace(/<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*?)\/>/g, (_m, compName: string) => {
     const compFile = allFiles.find((f) => {
       const base = f.path.split('/').pop()?.replace(/\.(tsx|jsx)$/, '');
       return base === compName && f.path !== file.path;
@@ -139,15 +225,16 @@ function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[])
     return inner || '';
   });
 
-  // Strip JSX comments & JS event handlers
-  jsx = jsx
-    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
-    .replace(/\bclassName=/g, 'class=')
-    .replace(/\bhtmlFor=/g, 'for=')
-    .replace(/<(Link|NavLink)\b/gi, '<a')
-    .replace(/<\/(Link|NavLink)>/gi, '</a>')
-    .replace(/\bto=(['"][^'"]+['"])/g, 'href=$1')
-    .replace(/\s+on[A-Z][a-zA-Z]*=\{[^}]*\}/g, '')
+  // Strip JSX comments & JS event handlers (brace-balanced)
+  jsx = stripJsxEventHandlers(
+    jsx
+      .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+      .replace(/\bclassName=/g, 'class=')
+      .replace(/\bhtmlFor=/g, 'for=')
+      .replace(/<(Link|NavLink)\b/gi, '<a')
+      .replace(/<\/(Link|NavLink)>/gi, '</a>')
+      .replace(/\bto=(['"][^'"]+['"])/g, 'href=$1'),
+  )
     .replace(/\s+key=\{[^}]*\}/g, '')
     .replace(/\s+value=\{[^}]*\}/g, '');
 
@@ -173,9 +260,11 @@ function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[])
 
 function renderVueOrSvelteToHtml(file: GeneratedFileItem): string {
   let tpl = file.content;
-  const tplMatch = tpl.match(/<template[^>]*>([\s\S]*?)<\/template>/i);
-  if (tplMatch) {
-    tpl = tplMatch[1];
+  const openIdx = tpl.search(/<template\b[^>]*>/i);
+  const closeIdx = tpl.toLowerCase().lastIndexOf('</template>');
+  if (openIdx !== -1 && closeIdx > openIdx) {
+    const startAfterOpen = tpl.indexOf('>', openIdx) + 1;
+    tpl = tpl.slice(startAfterOpen, closeIdx);
   } else {
     tpl = tpl
       .replace(/<script[\s\S]*?<\/script>/gi, '')
@@ -184,7 +273,8 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem): string {
   return tpl
     .replace(/<RouterLink\b/gi, '<a')
     .replace(/<\/RouterLink>/gi, '</a>')
-    .replace(/\s+(?:v-if|v-else-if|v-else|v-for|v-model|@click|@submit|:class|:key|:to)="[^"]*"/g, '')
+    .replace(/\s+(?:v-if|v-else-if|v-else|v-for|v-model|v-on:[a-z.-]+|v-bind:[a-z.-]+|@[a-z.-]+|:[a-z.-]+)=(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/\s+on:[a-z|]+=\{[^}]*\}/gi, '')
     .replace(/\{#(?:each|if)[^}]*\}/g, '')
     .replace(/\{:(?:else)[^}]*\}/g, '')
     .replace(/\{\/(?:each|if)\}/g, '')
@@ -210,7 +300,11 @@ export function renderGeneratedFileToPreviewHtml(file: GeneratedFileItem, allFil
 
 function isFrontendPageFile(file: GeneratedFileItem): boolean {
   const p = file.path.toLowerCase();
-  if (p.includes('/components/') || p.includes('/partials/') || p.includes('/layouts/') || p.endsWith('_layout.php')) {
+  if (
+    /(?:^|\/)(?:components|partials|layouts|lib|utils|hooks|emails?|mail)\//.test(p) ||
+    p.endsWith('_layout.php') ||
+    /(?:^|\/)(?:layout|loading|error|not-found|template|providers|\+layout|\+error)\.(?:tsx|jsx|vue|svelte)$/.test(p)
+  ) {
     return false;
   }
   if (p.endsWith('.blade.php')) return true;
@@ -224,17 +318,18 @@ function isFrontendPageFile(file: GeneratedFileItem): boolean {
     }
     return true;
   }
-  if ((p.includes('/pages/') || p.includes('/views/') || p.includes('/app/') || p.includes('/routes/')) &&
+  if (/(?:^|\/)(?:pages|views|app|routes)\//.test(p) &&
       (/\.(tsx|jsx|vue|svelte)$/.test(p) || p.endsWith('page.tsx') || p.endsWith('page.jsx'))) {
-    return !p.includes('/api/');
+    return !/(?:^|\/)api\//.test(p);
   }
   return false;
 }
 
 function slugFromFilePath(filePath: string): string {
   const cleaned = filePath
-    .replace(/^.*\/(?:pages|views|templates|routes|public)\//i, '')
-    .replace(/(?:\/index|\/page)?\.(blade\.php|tsx|jsx|vue|svelte|php|html)$/i, '')
+    .replace(/^(?:.*\/)?(?:pages|views|templates|routes|app|public)\//i, '')
+    .replace(/(?:\/index|\/page|\/\+page)?\.(blade\.php|tsx|jsx|vue|svelte|php|html)$/i, '')
+    .replace(/^\+page$/i, 'home')
     .replace(/[^a-z0-9-]+/gi, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase();
@@ -283,9 +378,14 @@ export function buildAppPreviewPages(
     const rendered = renderGeneratedFileToPreviewHtml(f, files).trim();
     if (!rendered || rendered.length < 25) continue;
     const fSlug = slugFromFilePath(f.path);
+    const fTokens = new Set(fSlug.split('-').filter(Boolean));
     const match =
       bySlug.get(fSlug) ||
-      [...bySlug.values()].find((p) => fSlug.includes(p.slug) || p.slug.includes(fSlug));
+      [...bySlug.values()].find((p) => {
+        if (p.codeHtml) return false;
+        const pSlug = p.slug.toLowerCase();
+        return fTokens.has(pSlug) || pSlug.split('-').includes(fSlug);
+      });
     if (match) {
       match.sourcePath = f.path;
       match.codeHtml = rendered;
@@ -310,9 +410,7 @@ export function buildPreviewSrcDoc(
   darkMode = false,
 ): string {
   const safeBody = sanitizePreviewHtml(bodyHtml);
-  const tokensCss = Object.entries(tokens)
-    .map(([k, v]) => `${k}: ${v};`)
-    .join(' ');
+  const tokensCss = formatTokensCss(tokens);
   const needsBootstrap = /\b(btn-primary|container-fluid|navbar-expand|form-control|table-striped|col-md-)\b/.test(safeBody);
 
   return `<!doctype html>
@@ -337,8 +435,9 @@ ${safeBody}
 <script>
 (function(){
   try { if (window.lucide) window.lucide.createIcons(); } catch(e) {}
+  document.addEventListener('submit', function(ev) { ev.preventDefault(); }, true);
   document.addEventListener('click', function(ev) {
-    var nav = ev.target.closest('[data-nav], a[href]');
+    var nav = ev.target && ev.target.closest ? ev.target.closest('[data-nav], a[href]') : null;
     if (!nav) return;
     var target = nav.getAttribute('data-nav') || nav.getAttribute('href') || '';
     if (!target || target === '#' || target.startsWith('http') || target.startsWith('mailto:')) return;

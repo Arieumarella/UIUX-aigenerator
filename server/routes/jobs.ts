@@ -32,10 +32,33 @@ jobsRoutes.get('/:id/stream', (c: Context) => {
   const id = c.req.param('id')!;
   const job = getJob(id);
   if (!job) return c.json({ error: 'Not found' }, 404);
+  let cleanupStream: (() => void) | null = null;
   const stream = new ReadableStream({
     start(controller) {
       const enc = new TextEncoder();
       let closed = false;
+      let ping: ReturnType<typeof setInterval> | null = null;
+
+      const onAbort = () => {
+        if (cleanupStream) cleanupStream();
+        try {
+          controller.close();
+        } catch {
+          /* */
+        }
+      };
+
+      cleanupStream = () => {
+        if (closed) return;
+        closed = true;
+        if (ping) {
+          clearInterval(ping);
+          ping = null;
+        }
+        bus.unsubscribe(id, fn);
+        c.req.raw.signal.removeEventListener('abort', onAbort);
+      };
+
       const sendFrame = (frame: { t: 'init' | 'delta' | 'done'; d?: string }) => {
         if (closed) return;
         try {
@@ -48,9 +71,7 @@ jobsRoutes.get('/:id/stream', (c: Context) => {
       const fn = (chunk: string | null) => {
         if (chunk === null) {
           sendFrame({ t: 'done' });
-          bus.unsubscribe(id, fn);
-          clearInterval(ping);
-          closed = true;
+          cleanupStream?.();
           try {
             controller.close();
           } catch {
@@ -61,7 +82,30 @@ jobsRoutes.get('/:id/stream', (c: Context) => {
         if (chunk !== '') sendFrame({ t: 'delta', d: chunk });
       };
 
-      const ping = setInterval(() => {
+      const cur = getLiveBuffer(id) ?? job.streamBuffer;
+      if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
+        sendFrame({ t: 'init', d: cur });
+        sendFrame({ t: 'done' });
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          /* */
+        }
+        return;
+      }
+
+      if (c.req.raw.signal.aborted) {
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          /* */
+        }
+        return;
+      }
+
+      ping = setInterval(() => {
         if (!closed) {
           try {
             controller.enqueue(enc.encode(': ping\n\n'));
@@ -72,32 +116,11 @@ jobsRoutes.get('/:id/stream', (c: Context) => {
       }, 15000);
 
       bus.subscribe(id, fn);
-      const cur = getLiveBuffer(id) ?? job.streamBuffer;
       sendFrame({ t: 'init', d: cur });
-
-      if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
-        sendFrame({ t: 'done' });
-        bus.unsubscribe(id, fn);
-        clearInterval(ping);
-        closed = true;
-        try {
-          controller.close();
-        } catch {
-          /* */
-        }
-        return;
-      }
-
-      c.req.raw.signal.addEventListener('abort', () => {
-        closed = true;
-        clearInterval(ping);
-        bus.unsubscribe(id, fn);
-        try {
-          controller.close();
-        } catch {
-          /* */
-        }
-      });
+      c.req.raw.signal.addEventListener('abort', onAbort, { once: true });
+    },
+    cancel() {
+      cleanupStream?.();
     },
   });
   return new Response(stream, {

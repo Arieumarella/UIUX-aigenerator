@@ -1,6 +1,7 @@
+import crypto from 'node:crypto';
 import { asc, eq } from 'drizzle-orm';
-import { db, nowMs } from '../db/index.js';
-import { projects, screens } from '../db/schema.js';
+import { db, nextSnapshotVersion, nowMs } from '../db/index.js';
+import { projects, screens, screenSnapshots } from '../db/schema.js';
 import { getRouterConfig } from './settingsService.js';
 import { runChatWithContinue } from './jobRunner.js';
 import { pickModelForJob } from './skillEngine.js';
@@ -71,7 +72,8 @@ export function startRetheme(projectId: string, instruction?: string): RethemeSt
       const latest = db.select().from(projects).where(eq(projects.id, projectId)).get() || project;
       let tokens: Record<string, string> = {};
       try {
-        tokens = JSON.parse(latest.designTokensJson || '{}') as Record<string, string>;
+        const parsed = JSON.parse(latest.designTokensJson || '{}');
+        tokens = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
       } catch {
         tokens = {};
       }
@@ -101,7 +103,21 @@ export function startRetheme(projectId: string, instruction?: string): RethemeSt
             signal: ctrl.signal,
           });
           const html = sanitizeAiHtml(clean);
+          if (ctrl.signal.aborted) break;
           if (html.trim().length > 200) {
+            if (s.htmlContent.trim()) {
+              db.insert(screenSnapshots)
+                .values({
+                  id: crypto.randomUUID(),
+                  screenId: s.id,
+                  versionNumber: nextSnapshotVersion(s.id),
+                  label: 'before re-theme',
+                  htmlContent: s.htmlContent,
+                  statesJson: s.statesJson,
+                  createdAt: nowMs(),
+                })
+                .run();
+            }
             db.update(screens)
               .set({ htmlContent: html, updatedAt: nowMs() })
               .where(eq(screens.id, s.id))
@@ -109,6 +125,7 @@ export function startRetheme(projectId: string, instruction?: string): RethemeSt
             state.completed++;
           } else {
             state.failed++;
+            state.error = `Output HTML terlalu pendek untuk "${s.title}"`;
           }
         } catch (err) {
           if (ctrl.signal.aborted) break;
@@ -129,6 +146,14 @@ export function startRetheme(projectId: string, instruction?: string): RethemeSt
       state.currentTitle = state.status === 'cancelled' ? 'Dibatalkan' : 'Gagal';
     } finally {
       state.updatedAt = nowMs();
+      if (running.get(projectId)?.ctrl === ctrl && state.status !== 'running') {
+        const snapshot = { ...state };
+        setTimeout(() => {
+          if (running.get(projectId)?.ctrl === ctrl && running.get(projectId)?.state.status === snapshot.status) {
+            running.delete(projectId);
+          }
+        }, 5 * 60 * 1000).unref?.();
+      }
     }
   });
   return state;

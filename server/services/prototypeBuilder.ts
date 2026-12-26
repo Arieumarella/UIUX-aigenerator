@@ -75,9 +75,9 @@ ${bodyHtml}
 (function(){
   try { if (window.lucide) window.lucide.createIcons(); } catch(e) {}
   document.addEventListener('click', function(ev) {
-    var nav = ev.target.closest('[data-nav]');
+    var nav = ev.target && ev.target.closest ? ev.target.closest('[data-nav]') : null;
     if (!nav) return;
-    var slug = (nav.getAttribute('data-nav') || '').trim().replace(/[^a-z0-9-_]/gi, '-');
+    var slug = (nav.getAttribute('data-nav') || '').toLowerCase().trim().replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '');
     if (slug) {
       ev.preventDefault();
       window.location.href = './' + slug + '.html';
@@ -153,7 +153,7 @@ function buildPlayerHtml(
     </header>
     <main class="stage">
       <div class="device" id="device" style="width:1440px;max-width:100%">
-        <iframe id="frame" sandbox="allow-scripts allow-same-origin" title="Prototype Frame"></iframe>
+        <iframe id="frame" sandbox="allow-scripts" title="Prototype Frame"></iframe>
       </div>
     </main>
     <div class="hint">Klik area interaktif untuk berpindah layar · Tekan <b>H</b> untuk melihat semua hotspot</div>
@@ -209,11 +209,13 @@ function buildPlayerHtml(
         '  });' +
         '  document.body.appendChild(layer);setTimeout(function(){layer.remove();},950);' +
         '}' +
-        'window.addEventListener("message",function(ev){if(ev.data&&ev.data.type==="KF_FLASH_HOTSPOTS")flash();});' +
+        'function postH(){try{var h=Math.max(760,document.documentElement.scrollHeight||760);parent.postMessage({type:"KF_HEIGHT",height:Math.min(12000,h)},"*");}catch(e){}}' +
+        'window.addEventListener("load",postH);setTimeout(postH,250);setTimeout(postH,900);' +
+        'window.addEventListener("message",function(ev){if(ev.source!==window.parent)return;if(ev.data&&ev.data.type==="KF_FLASH_HOTSPOTS")flash();});' +
         'document.addEventListener("click",function(ev){' +
-        '  var nav=ev.target.closest("[data-nav]");' +
+        '  var nav=ev.target&&ev.target.closest?ev.target.closest("[data-nav]"):null;' +
         '  if(nav){ev.preventDefault();parent.postMessage({type:"KF_NAVIGATE",slug:nav.getAttribute("data-nav")},"*");return;}' +
-        '  if(!ev.target.closest("input,textarea,select,label"))flash();' +
+        '  if(!ev.target||!ev.target.closest||!ev.target.closest("input,textarea,select,label"))flash();' +
         '},true);' +
         '})();<\\/script></body></html>';
     }
@@ -235,15 +237,13 @@ function buildPlayerHtml(
       try { location.hash = '#/' + screens[idx].slug; } catch(e) {}
     }
 
-    frame.addEventListener('load', function() {
-      try {
-        var h = Math.max(760, frame.contentDocument.documentElement.scrollHeight || 760);
-        frame.style.height = Math.min(12000, h) + 'px';
-      } catch(e) {}
-    });
-
     window.addEventListener('message', function(ev) {
-      if (!ev.data || ev.data.type !== 'KF_NAVIGATE') return;
+      if (ev.source !== frame.contentWindow || !ev.data) return;
+      if (ev.data.type === 'KF_HEIGHT' && typeof ev.data.height === 'number') {
+        frame.style.height = Math.max(760, Math.min(12000, ev.data.height)) + 'px';
+        return;
+      }
+      if (ev.data.type !== 'KF_NAVIGATE') return;
       var i = screens.findIndex(function(s) { return s.slug === ev.data.slug; });
       if (i !== -1) show(i, true);
       else if (frame.contentWindow) frame.contentWindow.postMessage({ type: 'KF_FLASH_HOTSPOTS' }, '*');
@@ -284,9 +284,14 @@ function buildPlayerHtml(
 </html>`;
 }
 
-function safeTokenKey(k: string): string {
+function safeTokenKey(k: string): string | null {
   const clean = k.trim();
-  return clean.startsWith('--') ? clean : `--${clean.replace(/^[-]+/, '')}`;
+  const normalized = clean.startsWith('--') ? clean : `--${clean.replace(/^[-]+/, '')}`;
+  return /^--[a-zA-Z0-9_-]+$/.test(normalized) ? normalized : null;
+}
+
+function safeTokenValue(v: string): string {
+  return v.replace(/[<>{};]/g, '').trim();
 }
 
 export async function buildPrototypeZip(
@@ -304,7 +309,10 @@ export async function buildPrototypeZip(
   }
   const tokens: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawTokens)) {
-    if (typeof v === 'string' && v.trim()) tokens[safeTokenKey(k)] = v.trim();
+    const key = safeTokenKey(k);
+    if (!key || typeof v !== 'string') continue;
+    const val = safeTokenValue(v);
+    if (val) tokens[key] = val;
   }
   const tokensCss = Object.entries(tokens)
     .map(([k, v]) => `${k}: ${v};`)
@@ -347,15 +355,18 @@ export async function buildPrototypeZip(
     });
   }
 
-  const assetsRoot = path.resolve(uploadsDir, project.id);
-  for (const a of assetRows) {
-    const rawName = String(a.filename || '').replace(/\\/g, '/');
-    const baseName = path.posix.basename(rawName);
-    if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
-    const fp = path.resolve(assetsRoot, rawName);
-    if (!fp.startsWith(assetsRoot + path.sep)) continue;
-    if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
-      archive.file(fp, { name: `assets/${baseName}` });
+  const rootResolved = path.resolve(uploadsDir);
+  const assetsRoot = path.resolve(rootResolved, project.id);
+  if (path.dirname(assetsRoot) === rootResolved) {
+    for (const a of assetRows) {
+      const rawName = String(a.filename || '').replace(/\\/g, '/');
+      const baseName = path.posix.basename(rawName);
+      if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
+      const fp = path.resolve(assetsRoot, rawName);
+      if (!fp.startsWith(assetsRoot + path.sep)) continue;
+      if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+        archive.file(fp, { name: `assets/${baseName}` });
+      }
     }
   }
 

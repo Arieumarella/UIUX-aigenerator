@@ -74,27 +74,33 @@ export const FONT_PAIRINGS: FontPairing[] = [
   },
 ];
 
-export function resolveFontPairing(tokens: Record<string, string>): FontPairing {
-  const id = (tokens['--font-pair'] || '').trim();
+export function resolveFontPairing(tokens: Record<string, string> | null | undefined): FontPairing {
+  const safeTokens = tokens && typeof tokens === 'object' && !Array.isArray(tokens) ? tokens : {};
+  const rawId = safeTokens['--font-pair'];
+  const id = typeof rawId === 'string' ? rawId.trim() : '';
   const found = FONT_PAIRINGS.find((p) => p.id === id);
   if (found) return found;
-  if (tokens['--font-heading'] || tokens['--font-body']) {
+  const rawHeading = typeof safeTokens['--font-heading'] === 'string' ? safeTokens['--font-heading'] : '';
+  const rawBody = typeof safeTokens['--font-body'] === 'string' ? safeTokens['--font-body'] : '';
+  if (rawHeading || rawBody) {
     return {
       id: 'custom',
       label: 'Custom Font Tokens',
       vibe: 'Custom',
-      heading: tokens['--font-heading'] || FONT_PAIRINGS[0].heading,
-      body: tokens['--font-body'] || FONT_PAIRINGS[0].body,
+      heading: rawHeading || FONT_PAIRINGS[0].heading,
+      body: rawBody || FONT_PAIRINGS[0].body,
       googleQuery: FONT_PAIRINGS[0].googleQuery,
     };
   }
   return FONT_PAIRINGS[0];
 }
 
-export function buildFontsHeadTags(tokens: Record<string, string>): string {
-  const pair = resolveFontPairing(tokens);
-  const heading = tokens['--font-heading'] || pair.heading;
-  const body = tokens['--font-body'] || pair.body;
+export function buildFontsHeadTags(tokens: Record<string, string> | null | undefined): string {
+  const safeTokens = tokens && typeof tokens === 'object' && !Array.isArray(tokens) ? tokens : {};
+  const pair = resolveFontPairing(safeTokens);
+  const safeFont = (v: unknown) => String(v ?? '').replace(/[<>{};]/g, '').replace(/\r?\n/g, ' ').trim();
+  const heading = safeFont(typeof safeTokens['--font-heading'] === 'string' && safeTokens['--font-heading'] ? safeTokens['--font-heading'] : pair.heading);
+  const body = safeFont(typeof safeTokens['--font-body'] === 'string' && safeTokens['--font-body'] ? safeTokens['--font-body'] : pair.body);
 
   const links = pair.googleQuery
     ? `<link rel="preconnect" href="https://fonts.googleapis.com">\n<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${pair.googleQuery}&display=swap">`

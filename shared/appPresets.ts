@@ -394,7 +394,7 @@ export function resolveBestPresetId(cfg: {
   if (db.includes('mysql') || db.includes('mariadb')) {
     return be.includes('express') ? 'react-express-mysql' : 'react-hono-pg';
   }
-  if (be.includes('express') && !db) return 'react-express-mysql';
+  if (be.includes('express') && (!db || db.includes('mysql') || db.includes('mariadb'))) return 'react-express-mysql';
   return 'react-hono-pg';
 }
 
@@ -547,8 +547,8 @@ export function resolveStackProfile(cfg: Partial<FullstackStackConfig>, fallback
     };
   }
 
-  // 5. Go (Golang)
-  if (/\bgo\b|golang|gin|fiber|echo|chi/.test(be)) {
+  // 5. Go (Golang) — exclude PocketBase (embedded BaaS) which mentions "(Go Embedded BaaS)"
+  if (!be.includes('pocketbase') && /\b(go|golang|gin|fiber|echo|chi)\b/.test(be)) {
     const isHeadless = fe.includes('minimal') || fe.includes('api docs');
     return {
       isNodeDefault: false,
@@ -573,7 +573,7 @@ export function resolveStackProfile(cfg: Partial<FullstackStackConfig>, fallback
   }
 
   // 6. Rust
-  if (/rust|axum|actix|rocket/.test(be)) {
+  if (/\b(rust|axum|actix|rocket)\b/.test(be)) {
     return {
       isNodeDefault: false,
       ecosystem: 'rust',
@@ -624,13 +624,21 @@ export function resolveStackProfile(cfg: Partial<FullstackStackConfig>, fallback
   // 8. Node.js / Bun / TypeScript (or Next.js) — preserves default Node presets cleanly
   const isNodeKnown = /hono|express|next\.js|nestjs|fastify|adonis|elysia/.test(be) && !isMongo;
   if (isNodeKnown && (fe.includes('react') || fe.includes('next.js') || fe.includes('html')) && !/fastify|nestjs|adonis|elysia|astro|angular|solid|remix/.test(be + ' ' + fe)) {
-    const resolvedPresetId: AppPresetId = isAppPresetId(cfg.presetId)
-      ? cfg.presetId
-      : resolveBestPresetId({
-          frontend: cfg.frontend || preset.frontend,
-          backend: cfg.backend || preset.backend,
-          database: cfg.database || preset.database,
-        });
+    const hasExplicitLayers = Boolean(cfg.frontend || cfg.backend || cfg.database);
+    const resolvedPresetId: AppPresetId =
+      cfg.mode === 'custom' || (hasExplicitLayers && !cfg.presetId)
+        ? resolveBestPresetId({
+            frontend: cfg.frontend || preset.frontend,
+            backend: cfg.backend || preset.backend,
+            database: cfg.database || preset.database,
+          })
+        : isAppPresetId(cfg.presetId)
+          ? cfg.presetId
+          : resolveBestPresetId({
+              frontend: cfg.frontend || preset.frontend,
+              backend: cfg.backend || preset.backend,
+              database: cfg.database || preset.database,
+            });
     const matched = getAppPreset(resolvedPresetId);
     const isNext = fe.includes('next.js') || be.includes('next.js');
     const dbLabel = cfg.database || preset.database;
@@ -667,8 +675,8 @@ export function resolveStackProfile(cfg: Partial<FullstackStackConfig>, fallback
     ownership: {
       db: isPhpMicro ? ['migrations/', 'src/Entity/', 'drizzle.config.ts'] : ['backend/db/', 'backend/migrations/', 'db/', 'migrations/', 'drizzle.config.ts'],
       api: isPhpMicro ? ['src/', 'config/'] : ['backend/', 'server/', 'api/'],
-      client: ['frontend/', 'resources/', 'src/', 'app/', 'public/'],
-      infra: ['package.json', 'composer.json', 'backend/package.json', 'backend/pom.xml', 'backend/build.gradle', 'backend/Gemfile', 'backend/mix.exs', 'frontend/package.json', 'Dockerfile', 'compose.yaml', '.env.example', 'README.md', '.gitignore'],
+      client: isPhpMicro ? ['frontend/', 'templates/', 'public/'] : ['frontend/', 'resources/', 'src/', 'app/', 'public/'],
+      infra: ['package.json', 'composer.json', 'backend/package.json', 'backend/pom.xml', 'backend/build.gradle', 'backend/Gemfile', 'backend/mix.exs', 'frontend/package.json', 'Dockerfile', 'backend/Dockerfile', 'frontend/Dockerfile', 'compose.yaml', '.env.example', 'README.md', '.gitignore'],
     },
     requiredFiles: ['README.md', '.env.example', 'compose.yaml'],
     dbTips: dbEngineNote,

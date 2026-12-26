@@ -3,7 +3,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sqlite } from './db/index.js';
-import { attachUser } from './middleware/auth.js';
+import { attachUser, rateLimit } from './middleware/auth.js';
 import { skillsRoutes } from './routes/skills.js';
 import { authRoutes } from './routes/auth.js';
 import { settingsRoutes } from './routes/settings.js';
@@ -41,11 +41,25 @@ export function createApp(opts?: { includeStatic?: boolean }) {
     return c.json({ status: 'ok', version: '1.1.0', ...(counts as Record<string, number>) });
   });
 
+  const clientErrorLimiter = rateLimit('client-error', { maxAttempts: 30 });
   app.post('/api/client-error', async (c) => {
-    const raw = await c.req.json<unknown>().catch(() => null);
+    const blocked = clientErrorLimiter.check(c);
+    if (blocked) return blocked;
+    const cl = Number(c.req.header('content-length') || '0');
+    if (Number.isFinite(cl) && cl > 8192) return c.json({ ok: false }, 413);
+    const rawText = await c.req.text().catch(() => '');
+    if (Buffer.byteLength(rawText, 'utf8') > 8192) return c.json({ ok: false }, 413);
+    let raw: unknown = null;
+    try {
+      raw = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      return c.json({ ok: true });
+    }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return c.json({ ok: true });
+    clientErrorLimiter.fail(c);
     const body = raw as Record<string, unknown>;
-    const clip = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '');
+    const clip = (v: unknown, n: number) =>
+      typeof v === 'string' ? v.replace(/[\r\n\x00-\x1f]/g, ' ').slice(0, n) : '';
     console.error('[client-error]', clip(body.url, 300), clip(body.message, 300), clip(body.stack, 1500));
     return c.json({ ok: true });
   });
@@ -66,14 +80,17 @@ export function createApp(opts?: { includeStatic?: boolean }) {
   app.route('/mcp', createMcpRoutes(app.fetch));
 
   // Unknown API/MCP paths must return JSON 404, not the SPA index.html.
+  app.all('/api', (c) => c.json({ error: 'Not found' }, 404));
   app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
   app.all('/mcp/*', (c) => c.json({ error: 'Not found' }, 404));
 
   if (opts?.includeStatic !== false) {
     const DIST = process.env.KF_DIST_DIR || path.join(process.cwd(), 'dist');
-    if (fs.existsSync(DIST)) {
-      app.use('/*', serveStatic({ root: path.relative(process.cwd(), DIST) }));
-      app.get('*', (c) => c.html(fs.readFileSync(path.join(DIST, 'index.html'), 'utf-8')));
+    const indexPath = path.join(DIST, 'index.html');
+    if (fs.existsSync(DIST) && fs.existsSync(indexPath)) {
+      const indexHtml = fs.readFileSync(indexPath, 'utf-8');
+      app.use('/*', serveStatic({ root: path.relative(process.cwd(), DIST) || '.' }));
+      app.get('*', (c) => c.html(indexHtml));
     }
   }
 

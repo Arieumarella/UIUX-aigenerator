@@ -15,6 +15,7 @@ import {
 } from '../../shared/appPresets.js';
 import { FONT_PAIRINGS } from '../../shared/fonts.js';
 import type { FullstackStackConfig, JobType, ProjectType, TargetStack } from '../../shared/types.js';
+import { extractJson } from '../services/aiPrompts.js';
 import type { AiJobRecord, McpApiClient } from './client.js';
 import type { McpToolDef } from './protocol.js';
 
@@ -37,18 +38,23 @@ function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+function normalizeSlug(raw: string): string {
+  return raw
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
 function parseAiResultJson(raw: string | null | undefined): Record<string, unknown> {
   if (!raw?.trim()) return {};
-  try {
-    return JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-      return JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>;
-    }
-    throw new Error('Output AI bukan JSON yang valid.');
-  }
+  const parsed = extractJson<unknown>(raw);
+  if (!isPlainObject(parsed)) throw new Error('Output AI bukan objek JSON yang valid.');
+  return parsed;
 }
 
 function workspaceLink(client: McpApiClient, projectId: string): string {
@@ -79,7 +85,12 @@ function resolveFullstackPayload(raw: Record<string, unknown> | undefined): Full
       raw?.authStrategy === 'custom'
         ? raw.authStrategy
         : base.authStrategy,
-    authLabel: typeof raw?.authLabel === 'string' && raw.authLabel.trim() ? raw.authLabel.trim() : base.authLabel,
+    authLabel:
+      typeof raw?.authLabel === 'string' && raw.authLabel.trim()
+        ? raw.authLabel.trim()
+        : raw?.authStrategy && raw.authStrategy !== base.authStrategy
+          ? FULLSTACK_AUTH_OPTIONS.find((a) => a.strategy === raw.authStrategy)?.label || base.authLabel
+          : base.authLabel,
     features: Array.isArray(raw?.features)
       ? raw.features.filter((f): f is string => typeof f === 'string' && Boolean(f.trim()))
       : base.features,
@@ -112,7 +123,7 @@ function formatStackContextLines(args: Record<string, unknown>): {
   }
 
   const fsConfig = resolveFullstackPayload(
-    args.appConfig && typeof args.appConfig === 'object' ? (args.appConfig as Record<string, unknown>) : undefined,
+    isPlainObject(args.appConfig) ? args.appConfig : undefined,
   );
   const targetStack = mapFrontendToTargetStack(fsConfig.frontend);
   return {
@@ -279,10 +290,8 @@ export const MCP_TOOLS: McpToolDef[] = [
         answersText = args.answers.trim();
       } else if (Array.isArray(args.answers)) {
         answersText = args.answers
-          .map((item) => {
-            const o = item as Record<string, unknown>;
-            return `Q: ${String(o.question || '')}\nA: ${String(o.answer || '(tidak dijawab)')}`;
-          })
+          .filter((item): item is Record<string, unknown> => isPlainObject(item))
+          .map((o) => `Q: ${String(o.question || '')}\nA: ${String(o.answer || '(tidak dijawab)')}`)
           .join('\n\n');
       }
       if (!answersText) throw new Error('Parameter "answers" tidak boleh kosong.');
@@ -362,7 +371,7 @@ export const MCP_TOOLS: McpToolDef[] = [
       const fsConfig =
         projectType === 'fullstack'
           ? resolveFullstackPayload(
-              args.appConfig && typeof args.appConfig === 'object' ? (args.appConfig as Record<string, unknown>) : undefined,
+              isPlainObject(args.appConfig) ? args.appConfig : undefined,
             )
           : undefined;
       const targetStack: TargetStack =
@@ -377,7 +386,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         '--font-pair': fontPair.id,
         '--font-heading': fontPair.heading,
         '--font-body': fontPair.body,
-        ...(args.designTokens && typeof args.designTokens === 'object'
+        ...(isPlainObject(args.designTokens)
           ? (args.designTokens as Record<string, string>)
           : {}),
       };
@@ -437,8 +446,14 @@ export const MCP_TOOLS: McpToolDef[] = [
           orderIndex: s.orderIndex,
           hasHtml: Boolean(typeof s.htmlContent === 'string' && s.htmlContent.trim()),
           htmlLength: typeof s.htmlContent === 'string' ? s.htmlContent.length : 0,
-          statesCount: Object.keys(safeParseJson(s.statesJson as string, {})).length,
-          lintIssuesCount: safeParseJson<unknown[]>(s.lintReportJson as string, []).length,
+          statesCount: (() => {
+            const parsed = safeParseJson<unknown>(s.statesJson as string, {});
+            return isPlainObject(parsed) ? Object.keys(parsed).length : 0;
+          })(),
+          lintIssuesCount: (() => {
+            const parsed = safeParseJson<unknown>(s.lintReportJson as string, []);
+            return Array.isArray(parsed) ? parsed.length : 0;
+          })(),
         })),
       };
     },
@@ -471,13 +486,25 @@ export const MCP_TOOLS: McpToolDef[] = [
       for (const k of ['name', 'description', 'projectType', 'platform', 'targetStack', 'stylePreset', 'prdMarkdown', 'sharedLayout']) {
         if (args[k] !== undefined) body[k] = args[k];
       }
-      if (args.designTokens && typeof args.designTokens === 'object') body.designTokensJson = JSON.stringify(args.designTokens);
+      if (isPlainObject(args.designTokens)) body.designTokensJson = JSON.stringify(args.designTokens);
       if (Array.isArray(args.sitemap)) body.sitemapJson = JSON.stringify(args.sitemap);
       if (Array.isArray(args.disabledSkillIds)) body.disabledSkillIdsJson = JSON.stringify(args.disabledSkillIds);
-      if (args.appConfig && typeof args.appConfig === 'object') {
-        const cfg = resolveFullstackPayload(args.appConfig as Record<string, unknown>);
+      if (isPlainObject(args.appConfig)) {
+        const existing = await client.request<Record<string, unknown>>('GET', `/api/projects/${encodeURIComponent(projectId)}`);
+        const rawPrev = safeParseJson<unknown>(existing.appConfigJson as string, {});
+        const prevCfg = isPlainObject(rawPrev) ? rawPrev : {};
+        const reqCfg = args.appConfig as Record<string, unknown>;
+        const mergedInput: Record<string, unknown> = { ...prevCfg, ...reqCfg };
+        if (reqCfg.authStrategy && !reqCfg.authLabel && reqCfg.authStrategy !== prevCfg.authStrategy) {
+          const authOpt = FULLSTACK_AUTH_OPTIONS.find((a) => a.strategy === reqCfg.authStrategy);
+          if (authOpt) mergedInput.authLabel = authOpt.label;
+        }
+        const cfg = resolveFullstackPayload(mergedInput);
         body.appConfigJson = JSON.stringify(cfg);
         body.appStackPreset = cfg.presetId;
+        if (args.targetStack === undefined && typeof reqCfg.frontend === 'string' && reqCfg.frontend.trim()) {
+          body.targetStack = mapFrontendToTargetStack(cfg.frontend);
+        }
       }
       await client.request('PUT', `/api/projects/${encodeURIComponent(projectId)}`, body);
       return { ok: true, projectId, workspaceUrl: workspaceLink(client, projectId) };
@@ -531,20 +558,33 @@ export const MCP_TOOLS: McpToolDef[] = [
         screens?: { slug: string; title: string; description?: string }[];
         shared_layout?: string;
       };
-      const items = (parsed.screens || []).filter((s) => s.slug && s.title);
+      const seenSlugs = new Set<string>();
+      const items = (Array.isArray(parsed.screens) ? parsed.screens : [])
+        .map((s) => ({
+          ...s,
+          slug: typeof s?.slug === 'string' ? normalizeSlug(s.slug) : '',
+          title: typeof s?.title === 'string' ? s.title.trim() : '',
+        }))
+        .filter((s) => {
+          if (!s.slug || !s.title || seenSlugs.has(s.slug)) return false;
+          seenSlugs.add(s.slug);
+          return true;
+        });
       if (!items.length) throw new Error('AI tidak menghasilkan daftar halaman di sitemap.');
+      const updateBody: Record<string, unknown> = { sitemapJson: JSON.stringify(items) };
+      if (typeof parsed.shared_layout === 'string' && parsed.shared_layout.trim()) {
+        updateBody.sharedLayout = parsed.shared_layout;
+      }
 
-      await client.request('PUT', `/api/projects/${encodeURIComponent(projectId)}`, {
-        sitemapJson: JSON.stringify(items),
-        sharedLayout: parsed.shared_layout || '',
-      });
+      await client.request('PUT', `/api/projects/${encodeURIComponent(projectId)}`, updateBody);
 
       const created: { id: string; slug: string; title: string }[] = [];
       if (args.createPlaceholderScreens !== false) {
         const existing = await client.request<{ slug: string }[]>('GET', `/api/projects/${encodeURIComponent(projectId)}/screens`);
-        const have = new Set(existing.map((s) => s.slug));
+        const have = new Set(existing.map((s) => normalizeSlug(s.slug)));
         for (const item of items) {
           if (have.has(item.slug)) continue;
+          have.add(item.slug);
           const res = await client.request<{ id: string; slug: string }>('POST', `/api/projects/${encodeURIComponent(projectId)}/screens`, {
             slug: item.slug,
             title: item.title,
@@ -557,7 +597,7 @@ export const MCP_TOOLS: McpToolDef[] = [
 
       return {
         ok: true,
-        sharedLayout: parsed.shared_layout || '',
+        ...(typeof updateBody.sharedLayout === 'string' ? { sharedLayout: updateBody.sharedLayout } : {}),
         sitemap: items,
         createdScreens: created,
         workspaceUrl: workspaceLink(client, projectId),
@@ -622,10 +662,14 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
     handler: async (client, args) => {
       const projectId = reqStr(args, 'projectId');
-      const slug = reqStr(args, 'slug');
+      const slug = normalizeSlug(reqStr(args, 'slug'));
+      if (!slug) throw new Error('Parameter "slug" tidak valid.');
       const project = await client.request<Record<string, unknown>>('GET', `/api/projects/${encodeURIComponent(projectId)}`);
-      const sitemap = safeParseJson<{ slug: string; title: string; description?: string }[]>(project.sitemapJson as string, []);
-      if (!sitemap.some((p) => p.slug === slug)) {
+      const rawSitemap = safeParseJson<unknown>(project.sitemapJson as string, []);
+      const sitemap = Array.isArray(rawSitemap)
+        ? (rawSitemap as { slug: string; title: string; description?: string }[])
+        : [];
+      if (!sitemap.some((p) => p?.slug === slug)) {
         sitemap.push({ slug, title: optStr(args, 'title') || slug, description: optStr(args, 'notes') || '' });
         await client.request('PUT', `/api/projects/${encodeURIComponent(projectId)}`, { sitemapJson: JSON.stringify(sitemap) });
       }
@@ -636,6 +680,9 @@ export const MCP_TOOLS: McpToolDef[] = [
         input: { slug, plan: sitemap, notes: optStr(args, 'notes') || '', fastMode: Boolean(args.fastMode) },
       });
       const htmlContent = (job.resultJson || '').trim();
+      if (!htmlContent) {
+        throw new Error('AI mengembalikan HTML kosong.');
+      }
       const existingScreens = await client.request<{ id: string; slug: string }[]>(
         'GET',
         `/api/projects/${encodeURIComponent(projectId)}/screens`,
@@ -709,8 +756,14 @@ export const MCP_TOOLS: McpToolDef[] = [
         orderIndex: s.orderIndex,
         hasHtml: Boolean(typeof s.htmlContent === 'string' && s.htmlContent.trim()),
         htmlLength: typeof s.htmlContent === 'string' ? s.htmlContent.length : 0,
-        states: Object.keys(safeParseJson(s.statesJson as string, {})),
-        lintIssues: safeParseJson(s.lintReportJson as string, []),
+        states: (() => {
+          const parsed = safeParseJson<unknown>(s.statesJson as string, {});
+          return isPlainObject(parsed) ? Object.keys(parsed) : [];
+        })(),
+        lintIssues: (() => {
+          const parsed = safeParseJson<unknown>(s.lintReportJson as string, []);
+          return Array.isArray(parsed) ? parsed : [];
+        })(),
       }));
     },
   },
@@ -896,8 +949,11 @@ export const MCP_TOOLS: McpToolDef[] = [
         screenId,
         input: { stateName, description: optStr(args, 'description') || '' },
       });
-      const states = safeParseJson<Record<string, string>>(screen.statesJson as string, {});
-      states[stateName] = (job.resultJson || '').trim();
+      const rawStates = safeParseJson<unknown>(screen.statesJson as string, {});
+      const states: Record<string, string> = isPlainObject(rawStates) ? { ...(rawStates as Record<string, string>) } : {};
+      const stateHtml = (job.resultJson || '').trim();
+      if (!stateHtml) throw new Error('AI tidak menghasilkan HTML untuk state screen ini.');
+      states[stateName] = stateHtml;
       await client.request('PUT', `/api/projects/${encodeURIComponent(projectId)}/screens/${encodeURIComponent(screenId)}`, {
         statesJson: JSON.stringify(states),
       });
@@ -962,8 +1018,19 @@ export const MCP_TOOLS: McpToolDef[] = [
     handler: async (client, args) => {
       const projectId = reqStr(args, 'projectId');
       const existing = await client.request<Record<string, unknown>>('GET', `/api/projects/${encodeURIComponent(projectId)}`);
-      const prevCfg = safeParseJson<Record<string, unknown>>(existing.appConfigJson as string, {});
-      const nextCfg = resolveFullstackPayload({ ...prevCfg, ...args });
+      const rawPrev = safeParseJson<unknown>(existing.appConfigJson as string, {});
+      const prevCfg = isPlainObject(rawPrev) ? rawPrev : {};
+      const reqPreset = optStr(args, 'presetId');
+      const switchingPreset = Boolean(
+        reqPreset && APP_PRESETS.some((p) => p.id === reqPreset) && reqPreset !== prevCfg.presetId,
+      );
+      const seed = switchingPreset ? (presetToFullstackConfig(reqPreset) as unknown as Record<string, unknown>) : prevCfg;
+      const mergedInput: Record<string, unknown> = { ...seed, ...args };
+      if (args.authStrategy && !args.authLabel && args.authStrategy !== seed.authStrategy) {
+        const authOpt = FULLSTACK_AUTH_OPTIONS.find((a) => a.strategy === args.authStrategy);
+        if (authOpt) mergedInput.authLabel = authOpt.label;
+      }
+      const nextCfg = resolveFullstackPayload(mergedInput);
       const targetStack = mapFrontendToTargetStack(nextCfg.frontend);
       await client.request('PUT', `/api/projects/${encodeURIComponent(projectId)}`, {
         projectType: 'fullstack',
@@ -1011,7 +1078,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
     handler: async (client, args) => {
       const projectId = reqStr(args, 'projectId');
-      if (!args.spec || typeof args.spec !== 'object') throw new Error('Parameter "spec" harus berupa object.');
+      if (!isPlainObject(args.spec)) throw new Error('Parameter "spec" harus berupa object.');
       return await client.request('PUT', `/api/app/${encodeURIComponent(projectId)}/spec`, {
         spec: args.spec,
         ...(optStr(args, 'presetId') ? { presetId: optStr(args, 'presetId') } : {}),
@@ -1032,7 +1099,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     handler: async (client, args) => {
       const projectId = reqStr(args, 'projectId');
       return await client.request('POST', `/api/app/${encodeURIComponent(projectId)}/sync-screens`, {
-        ...(args.spec && typeof args.spec === 'object' ? { spec: args.spec } : {}),
+        ...(isPlainObject(args.spec) ? { spec: args.spec } : {}),
       });
     },
   },
@@ -1065,8 +1132,8 @@ export const MCP_TOOLS: McpToolDef[] = [
       if (args.waitForCompletion === false) return { ...started, workspaceUrl: workspaceLink(client, projectId) };
 
       const done = await client.waitForAppBuild(projectId);
-      if (done.state?.status === 'failed') {
-        throw new Error(done.state.error || 'App build gagal.');
+      if (done.state?.status !== 'completed') {
+        throw new Error(done.state?.error || `App build berakhir dengan status: ${done.state?.status || 'unknown'}.`);
       }
       const filesRes = await client
         .request<{ fileCount: number; files: { path: string; content: string }[] }>(
@@ -1099,7 +1166,11 @@ export const MCP_TOOLS: McpToolDef[] = [
       const step = reqStr(args, 'step');
       const started = await client.request('POST', `/api/app/${encodeURIComponent(projectId)}/rebuild-step`, { step });
       if (args.waitForCompletion === false) return started;
-      return await client.waitForAppBuild(projectId);
+      const done = await client.waitForAppBuild(projectId);
+      if (done.state?.status !== 'completed') {
+        throw new Error(done.state?.error || `Rebuild tahap "${step}" berakhir dengan status: ${done.state?.status || 'unknown'}.`);
+      }
+      return done;
     },
   },
   {
@@ -1258,11 +1329,14 @@ export const MCP_TOOLS: McpToolDef[] = [
           'GET',
           `/api/app/${encodeURIComponent(projectId)}`,
         );
+        if (appData.state?.status && appData.state.status !== 'completed') {
+          throw new Error(`Build terbaru berstatus "${appData.state.status}", belum siap di-export.`);
+        }
         const files = await client
           .request<{ jobId: string | null }>('GET', `/api/app/${encodeURIComponent(projectId)}/files`)
           .catch(() => ({ jobId: null }));
         const jobId = appData.state?.jobId || files.jobId;
-        if (!jobId || (appData.state?.status && appData.state.status !== 'completed' && !files.jobId)) {
+        if (!jobId) {
           throw new Error('Belum ada App Build selesai untuk project ini.');
         }
         const zip = await client.request<{ ok: boolean; url: string; fileCount: number }>('POST', '/api/ai/export-zip', {
@@ -1313,11 +1387,15 @@ export const MCP_TOOLS: McpToolDef[] = [
         }));
       }
       if (action === 'create') {
+        if (args.pin !== undefined && typeof args.pin !== 'string') {
+          throw new Error('Parameter "pin" harus berupa string (atau tidak dikirim jika tanpa PIN).');
+        }
+        const pin = typeof args.pin === 'string' ? args.pin.trim() : '';
         const res = await client.request<{ ok: boolean; id: string; token: string }>(
           'POST',
           `/api/share/admin/project/${encodeURIComponent(projectId)}`,
           {
-            ...(optStr(args, 'pin') ? { pin: optStr(args, 'pin') } : {}),
+            ...(pin ? { pin } : {}),
             allowComments: args.allowComments !== false,
           },
         );

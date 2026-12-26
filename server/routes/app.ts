@@ -85,7 +85,7 @@ appRoutes.put('/:projectId/spec', requireRole('admin', 'editor'), async (c) => {
     .set({
       appSpecJson: JSON.stringify(spec),
       appStackPreset: spec.preset,
-      ...(body.appConfig && typeof body.appConfig === 'object'
+      ...(body.appConfig && typeof body.appConfig === 'object' && !Array.isArray(body.appConfig)
         ? { appConfigJson: JSON.stringify(body.appConfig), projectType: 'fullstack' }
         : {}),
       updatedAt: nowMs(),
@@ -131,7 +131,14 @@ appRoutes.post('/:projectId/build', requireRole('admin', 'editor'), async (c) =>
   }
 
   const patch: Record<string, unknown> = {};
-  const hasAppConfig = body.appConfig && typeof body.appConfig === 'object';
+  const hasAppConfig = body.appConfig && typeof body.appConfig === 'object' && !Array.isArray(body.appConfig);
+  let hasCustomExisting = false;
+  try {
+    const parsedCfg = project.appConfigJson ? JSON.parse(project.appConfigJson) : null;
+    hasCustomExisting = Boolean(parsedCfg && typeof parsedCfg === 'object' && !Array.isArray(parsedCfg) && parsedCfg.mode === 'custom');
+  } catch {
+    hasCustomExisting = false;
+  }
   if (hasAppConfig) {
     patch.appConfigJson = JSON.stringify(body.appConfig);
     patch.projectType = 'fullstack';
@@ -139,12 +146,12 @@ appRoutes.post('/:projectId/build', requireRole('admin', 'editor'), async (c) =>
   if (specToSave) {
     patch.appSpecJson = JSON.stringify(specToSave);
     patch.appStackPreset = specToSave.preset;
-    if (specToSave.preset !== project.appStackPreset && !hasAppConfig) {
+    if (specToSave.preset !== project.appStackPreset && !hasAppConfig && !hasCustomExisting) {
       patch.appConfigJson = JSON.stringify(presetToFullstackConfig(specToSave.preset));
     }
   } else if (isAppPresetId(body.presetId) && body.presetId !== project.appStackPreset) {
     patch.appStackPreset = body.presetId;
-    if (!hasAppConfig) patch.appConfigJson = JSON.stringify(presetToFullstackConfig(body.presetId));
+    if (!hasAppConfig && !hasCustomExisting) patch.appConfigJson = JSON.stringify(presetToFullstackConfig(body.presetId));
   }
   if (Object.keys(patch).length) {
     db.update(projects)
@@ -154,7 +161,9 @@ appRoutes.post('/:projectId/build', requireRole('admin', 'editor'), async (c) =>
   }
 
   try {
-    const state = startAppBuild(projectId, presetId);
+    const state = startAppBuild(projectId, specToSave?.preset || presetId, {
+      preserveCustomConfig: Boolean(hasAppConfig),
+    });
     return c.json({ ok: true, state });
   } catch (err) {
     return c.json({ error: String((err as Error)?.message || err) }, 400);
@@ -165,6 +174,9 @@ appRoutes.post('/:projectId/fix-warnings', requireRole('admin', 'editor'), (c) =
   const projectId = c.req.param('projectId')!;
   if (!db.select().from(projects).where(eq(projects.id, projectId)).get()) {
     return c.json({ error: 'Not found' }, 404);
+  }
+  if (getAppBuild(projectId)?.status === 'running') {
+    return c.json({ error: 'Build aplikasi masih berjalan' }, 409);
   }
   try {
     const state = startAppWarningFix(projectId);
@@ -198,6 +210,9 @@ appRoutes.post('/:projectId/rebuild-step', requireRole('admin', 'editor'), async
 
 appRoutes.put('/:projectId/files', requireRole('admin', 'editor'), async (c) => {
   const projectId = c.req.param('projectId')!;
+  if (getAppBuild(projectId)?.status === 'running') {
+    return c.json({ error: 'Build aplikasi masih berjalan' }, 409);
+  }
   const body = await c.req.json<{ path?: string; content?: string }>().catch(() => null);
   if (!body?.path || typeof body.content !== 'string') {
     return c.json({ error: 'path dan content wajib diisi' }, 400);

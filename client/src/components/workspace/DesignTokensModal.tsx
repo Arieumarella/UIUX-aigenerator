@@ -52,7 +52,7 @@ export default function DesignTokensModal({ projectId, onClose }: Props) {
     a.href = url;
     a.download = activeTab.filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast.success(`Mengunduh ${activeTab.filename}`);
   };
 

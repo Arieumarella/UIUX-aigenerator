@@ -42,17 +42,23 @@ export const CANVAS_BRIDGE = String.raw`
   function outline(el, on) {
     if (!el) return;
     if (on) {
-      el.__kfOutline = el.__kfOutline || el.style.outline;
+      if (!('__kfOutline' in el)) {
+        el.__kfOutline = el.style.outline || '';
+        el.__kfOutlineOffset = el.style.outlineOffset || '';
+      }
       el.style.outline = '2px solid #3b63f0';
       el.style.outlineOffset = '1px';
-    } else if (el.__kfOutline !== undefined) {
+    } else if ('__kfOutline' in el) {
       el.style.outline = el.__kfOutline;
+      el.style.outlineOffset = el.__kfOutlineOffset || '';
+      delete el.__kfOutline;
+      delete el.__kfOutlineOffset;
     }
   }
 
   function ensureUidEl(el) {
     if (!el.getAttribute('data-uid')) {
-      el.setAttribute('data-uid', 'sel-' + (PIN_UUID++));
+      el.setAttribute('data-uid', 'sel-' + Date.now().toString(36) + '-' + (PIN_UUID++));
     }
   }
 
@@ -378,7 +384,8 @@ export const CANVAS_BRIDGE = String.raw`
     ensureUidEl(el);
     var uid = el.getAttribute('data-uid');
     var originalText = el.textContent;
-    var originalOutline = el.style.outline;
+    var originalOutline = el.getAttribute('data-kf-hl') && el.__kfOutline ? el.__kfOutline.outline : el.style.outline;
+    var originalOutlineOffset = el.getAttribute('data-kf-hl') && el.__kfOutline ? el.__kfOutline.outlineOffset : el.style.outlineOffset;
 
     el.setAttribute('contenteditable', 'true');
     el.style.outline = '2px solid #4f46e5';
@@ -397,6 +404,7 @@ export const CANVAS_BRIDGE = String.raw`
       finished = true;
       el.removeAttribute('contenteditable');
       el.style.outline = originalOutline;
+      el.style.outlineOffset = originalOutlineOffset;
       el.removeEventListener('blur', onBlur);
       el.removeEventListener('keydown', onKey);
       if (!commit) {
@@ -404,7 +412,13 @@ export const CANVAS_BRIDGE = String.raw`
         return;
       }
       if (el.textContent !== originalText) {
-        post({ type: 'KF_INLINE_TEXT_COMMIT', uid: uid, outerHtml: el.outerHTML });
+        var clone = el.cloneNode(true);
+        if (clone.hasAttribute('data-kf-hl')) {
+          clone.removeAttribute('data-kf-hl');
+          clone.style.outline = originalOutline;
+          clone.style.outlineOffset = originalOutlineOffset;
+        }
+        post({ type: 'KF_INLINE_TEXT_COMMIT', uid: uid, outerHtml: clone.outerHTML });
       }
     }
     function onBlur() { finish(true); }
@@ -417,17 +431,38 @@ export const CANVAS_BRIDGE = String.raw`
   }, true);
 
   // ---- Direct micro-edit (0 token) ----
-  function findEl(uid) { return document.querySelector('[data-uid="' + uid.replace(/"/g, '') + '"]'); }
+  function findEl(uid) {
+    if (typeof uid !== 'string' || !uid) return null;
+    try {
+      var esc = (window.CSS && CSS.escape) ? CSS.escape(uid) : uid.replace(/["\\]/g, '\\$&');
+      return document.querySelector('[data-uid="' + esc + '"]');
+    } catch (e) {
+      var all = document.querySelectorAll('[data-uid]');
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].getAttribute('data-uid') === uid) return all[i];
+      }
+      return null;
+    }
+  }
+
+  function isSafeSrc(val) {
+    var compact = String(val || '').trim().replace(/[\x00-\x20\x7f]+/g, '').toLowerCase();
+    if (!compact) return true;
+    if (compact.indexOf('javascript:') === 0 || compact.indexOf('vbscript:') === 0) return false;
+    if (compact.indexOf('data:') === 0) return /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(compact);
+    return true;
+  }
 
   function applyDirectEdit(updates) {
+    if (!updates || typeof updates !== 'object' || typeof updates.uid !== 'string') return false;
     var el = findEl(updates.uid);
     if (!el) return false;
-    if (updates.text !== undefined) { el.textContent = updates.text; }
-    if (updates.classes !== undefined) { el.setAttribute('class', updates.classes); }
-    if (updates.src !== undefined) { el.setAttribute('src', updates.src); }
-    if (updates.alt !== undefined) { el.setAttribute('alt', updates.alt); }
-    if (updates.style) { Object.keys(updates.style).forEach(function (k) { el.style[k] = updates.style[k]; }); }
-    if (updates.nav !== undefined) { if (updates.nav) el.setAttribute('data-nav', updates.nav); else el.removeAttribute('data-nav'); }
+    if (typeof updates.text === 'string') { el.textContent = updates.text; }
+    if (typeof updates.classes === 'string') { el.setAttribute('class', updates.classes); }
+    if (typeof updates.src === 'string' && isSafeSrc(updates.src)) { el.setAttribute('src', updates.src); }
+    if (typeof updates.alt === 'string') { el.setAttribute('alt', updates.alt); }
+    if (updates.style && typeof updates.style === 'object') { Object.keys(updates.style).forEach(function (k) { el.style[k] = updates.style[k]; }); }
+    if (updates.nav !== undefined) { if (updates.nav) el.setAttribute('data-nav', String(updates.nav)); else el.removeAttribute('data-nav'); }
     initLucide();
     post({ type: 'KF_DIRECT_EDIT_APPLIED', uid: updates.uid });
     return true;
@@ -452,7 +487,7 @@ export const CANVAS_BRIDGE = String.raw`
       }
     }
     document.querySelectorAll('img').forEach(function (img) {
-      if (!img.complete || img.naturalWidth === 0) {
+      if (img.complete && img.naturalWidth === 0) {
         ensureUidEl(img);
         issues.push({ kind: 'broken-image', message: 'Broken image: ' + (img.getAttribute('src') || '(empty src)').slice(0, 120), target_uid: img.getAttribute('data-uid') });
       }
@@ -474,6 +509,7 @@ export const CANVAS_BRIDGE = String.raw`
   });
 
   window.addEventListener('message', function (ev) {
+    if (ev.source !== window.parent) return;
     var m = ev.data || {};
     if (m.type === 'KF_SET_MODE') {
       MODE = m.mode;
@@ -485,7 +521,22 @@ export const CANVAS_BRIDGE = String.raw`
     if (m.type === 'KF_FLASH_HOTSPOTS') { flashHotspots(); }
     if (m.type === 'KF_UPDATE_TOKENS') {
       var rootStyle = document.documentElement;
-      Object.keys(m.cssVars || {}).forEach(function (k) { rootStyle.style.setProperty(k, m.cssVars[k]); });
+      var nextVars = m.cssVars || {};
+      var prevApplied = window.__kfAppliedVars || {};
+      Object.keys(prevApplied).forEach(function (k) {
+        if (!(k in nextVars)) {
+          if (prevApplied[k] === null) rootStyle.style.removeProperty(k);
+          else rootStyle.style.setProperty(k, prevApplied[k]);
+        }
+      });
+      var nextApplied = {};
+      Object.keys(nextVars).forEach(function (k) {
+        if (/^--[a-zA-Z0-9_-]+$/.test(k)) {
+          nextApplied[k] = k in prevApplied ? prevApplied[k] : (rootStyle.style.getPropertyValue(k) || null);
+          rootStyle.style.setProperty(k, String(nextVars[k]));
+        }
+      });
+      window.__kfAppliedVars = nextApplied;
       if (m.darkMode) { rootStyle.classList.add('dark'); document.documentElement.style.colorScheme = 'dark'; }
       else { rootStyle.classList.remove('dark'); document.documentElement.style.colorScheme = 'light'; }
       initLucide();
@@ -495,7 +546,7 @@ export const CANVAS_BRIDGE = String.raw`
       document.querySelectorAll('[data-kf-hl]').forEach(function (el) { outline(el, false); el.removeAttribute('data-kf-hl'); });
       if (m.uid) { var el = findEl(m.uid); if (el) { el.setAttribute('data-kf-hl', '1'); outline(el, true); el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } }
     }
-    if (m.type === 'KF_DIRECT_EDIT') { var ok = applyDirectEdit(m.updates); post({ type: 'KF_DIRECT_EDIT_RESULT', ok: ok, uid: m.updates.uid }); }
+    if (m.type === 'KF_DIRECT_EDIT') { var ok = applyDirectEdit(m.updates); post({ type: 'KF_DIRECT_EDIT_RESULT', ok: ok, uid: m.updates && m.updates.uid }); }
     if (m.type === 'KF_RUN_LINT') { setTimeout(runLint, 100); }
   });
 

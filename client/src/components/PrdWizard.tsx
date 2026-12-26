@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { toast } from '../lib/toast';
-import { waitForJob } from '../lib/jobs';
+import { parseAiJson, waitForJob } from '../lib/jobs';
 import { useApp } from '../lib/store';
 import { PLATFORMS, STACKS, STYLE_PRESETS } from '../../../shared/constants';
 import {
@@ -87,6 +87,8 @@ export default function PrdWizard({
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const logoRef = useRef<HTMLInputElement>(null);
+  const createdProjectIdRef = useRef<string | null>(null);
+  const logoUploadedRef = useRef(false);
 
   useEffect(() => {
     if (!logoFile) {
@@ -141,7 +143,7 @@ export default function PrdWizard({
       if (job.status !== 'completed' || !job.resultJson) {
         throw new Error(job.errorMessage || 'AI gagal menyusun pertanyaan');
       }
-      const qs: Question[] = (JSON.parse(job.resultJson).questions || []).slice(0, 10);
+      const qs: Question[] = (parseAiJson<{ questions?: Question[] }>(job.resultJson).questions || []).slice(0, 10);
       if (!qs.length) throw new Error('AI tidak menghasilkan pertanyaan');
       setQuestions(qs);
       setQi(0);
@@ -169,7 +171,7 @@ export default function PrdWizard({
       if (job.status !== 'completed' || !job.resultJson) {
         throw new Error(job.errorMessage || 'AI gagal membuat PRD');
       }
-      const parsed = JSON.parse(job.resultJson);
+      const parsed = parseAiJson<{ prd_markdown?: string; style_preset?: string; primary_color?: string }>(job.resultJson);
       if (!parsed.prd_markdown) throw new Error('PRD kosong');
       setPrdText(parsed.prd_markdown);
       if (parsed.style_preset) setStylePreset(parsed.style_preset);
@@ -203,27 +205,33 @@ export default function PrdWizard({
         '--font-body': fontPair.body,
       });
       const fullstackPayload: FullstackStackConfig = { ...fsConfig, presetId: resolvedPresetId };
-      const project = await api.post<{ id: string }>('/api/projects', {
-        name: title,
-        description: idea.slice(0, 300),
-        platform,
-        targetStack: effectiveTargetStack,
-        stylePreset,
-        prdMarkdown: prdText,
-        designTokensJson: tokensPayload,
-        projectType,
-        appStackPreset: resolvedPresetId,
-        appConfigJson: projectType === 'fullstack' ? JSON.stringify(fullstackPayload) : '{}',
-      });
-
-      if (logoFile) {
+      let projectId = createdProjectIdRef.current;
+      if (!projectId) {
+        const project = await api.post<{ id: string }>('/api/projects', {
+          name: title,
+          description: idea.slice(0, 300),
+          platform,
+          targetStack: effectiveTargetStack,
+          stylePreset,
+          prdMarkdown: prdText,
+          designTokensJson: tokensPayload,
+          projectType,
+          appStackPreset: resolvedPresetId,
+          appConfigJson: projectType === 'fullstack' ? JSON.stringify(fullstackPayload) : '{}',
+        });
+        projectId = project.id;
+        createdProjectIdRef.current = projectId;
+      }
+      if (logoFile && !logoUploadedRef.current) {
         const form = new FormData();
         form.append('file', logoFile);
         form.append('asset_type', 'brand_logo');
         form.append('label', 'Brand Logo');
         form.append('usage_note', 'Gunakan di navbar dan header utama');
-        await api.upload(`/api/assets/${project.id}`, form);
+        await api.upload(`/api/assets/${projectId}`, form);
+        logoUploadedRef.current = true;
       }
+      const project = { id: projectId };
       markStage('save', 'done');
 
       markStage('plan', 'run');
@@ -239,7 +247,7 @@ export default function PrdWizard({
       if (pj.status !== 'completed' || !pj.resultJson) {
         throw new Error(pj.errorMessage || 'Gagal menyusun struktur halaman');
       }
-      const plan = JSON.parse(pj.resultJson) as { screens?: PlanItem[]; shared_layout?: string };
+      const plan = parseAiJson<{ screens?: PlanItem[]; shared_layout?: string }>(pj.resultJson);
       const items = (plan.screens || []).filter((s) => s.slug && s.title);
       if (!items.length) throw new Error('AI tidak menghasilkan daftar halaman');
       await api.put(`/api/projects/${project.id}`, {
@@ -285,10 +293,11 @@ export default function PrdWizard({
   const answeredCount = questions.filter((x) => (answers[x.id] || '').trim()).length;
   const activeStepIdx = STEP_LIST.findIndex((s) => s.key === step);
 
+  const buildRunning = step === 'build' && stages.some((s) => s.status === 'run');
   return (
     <div
       className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-      onClick={busy || step === 'build' ? undefined : onClose}
+      onClick={busy || buildRunning ? undefined : onClose}
     >
       <div
         className="kf-panel w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden kf-scale-in"
@@ -309,7 +318,7 @@ export default function PrdWizard({
               type="button"
               className="kf-btn-ghost !p-2"
               onClick={onClose}
-              disabled={busy || step === 'build'}
+              disabled={busy || buildRunning}
               aria-label="Tutup"
             >
               <X className="w-4 h-4" />
@@ -589,7 +598,14 @@ export default function PrdWizard({
                     className="hidden"
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
-                      if (f) setPrdText(await f.text());
+                      if (f) {
+                        try {
+                          setPrdText(await f.text());
+                        } catch (err) {
+                          setError(`Gagal membaca file: ${(err as Error).message}`);
+                        }
+                      }
+                      e.target.value = '';
                     }}
                   />
                   <button
@@ -636,16 +652,26 @@ export default function PrdWizard({
                 {q.suggestions?.length ? (
                   <div className="flex flex-wrap gap-1.5 mb-3">
                     {q.suggestions.map((s) => {
-                      const active = (answers[q.id] || '').includes(s);
+                      const parts = (answers[q.id] || '')
+                        .split(',')
+                        .map((x) => x.trim())
+                        .filter(Boolean);
+                      const active = parts.includes(s);
                       return (
                         <button
                           key={s}
                           type="button"
                           onClick={() =>
-                            setAnswers((a) => ({
-                              ...a,
-                              [q.id]: active ? a[q.id] : a[q.id] ? `${a[q.id]}, ${s}` : s,
-                            }))
+                            setAnswers((a) => {
+                              const curParts = (a[q.id] || '')
+                                .split(',')
+                                .map((x) => x.trim())
+                                .filter(Boolean);
+                              const next = curParts.includes(s)
+                                ? curParts.filter((p) => p !== s)
+                                : [...curParts, s];
+                              return { ...a, [q.id]: next.join(', ') };
+                            })
                           }
                           className={`kf-badge border transition cursor-pointer ${
                             active

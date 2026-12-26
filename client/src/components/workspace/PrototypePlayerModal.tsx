@@ -4,7 +4,7 @@ import {
   Sun, Moon, Sparkles, Download, Loader2, Play,
 } from 'lucide-react';
 import { CANVAS_BRIDGE } from '../../canvas/bridgeScript';
-import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
+import { formatTokensCss, sanitizePreviewHtml } from '../../lib/sanitizeHtml';
 import { buildFontsHeadTags } from '../../../../shared/fonts';
 import { VIEWPORT_WIDTH } from '../../lib/store';
 import { toast } from '../../lib/toast';
@@ -115,9 +115,7 @@ export default function PrototypePlayerModal({
   const activeHtml = (activeScreen && (htmlCache[activeScreen.id] ?? activeScreen.htmlContent)) || '';
 
   const srcdoc = useMemo(() => {
-    const tokensCss = Object.entries(tokens)
-      .map(([k, v]) => `${k}: ${v};`)
-      .join(' ');
+    const tokensCss = formatTokensCss(tokens);
     const safeHtml = activeHtml.trim()
       ? sanitizePreviewHtml(activeHtml)
       : '<div style="padding:48px;text-align:center;color:#64748b;font-family:sans-serif">Layar ini belum memiliki desain HTML.</div>';
@@ -152,7 +150,7 @@ ${CANVAS_BRIDGE}
 
   useEffect(() => {
     const handler = (ev: MessageEvent) => {
-      if (ev.source && ev.source !== iframeRef.current?.contentWindow) return;
+      if (ev.source !== iframeRef.current?.contentWindow) return;
       const msg = ev.data as BridgeToHost & { type: string };
       if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('KF_')) return;
       if (msg.type === 'KF_READY') setReady(true);
@@ -180,7 +178,7 @@ ${CANVAS_BRIDGE}
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
-      } else if (e.key.toLowerCase() === 'h') {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         post({ type: 'KF_FLASH_HOTSPOTS' });
       } else if (e.altKey && e.key === 'ArrowLeft') {
@@ -207,7 +205,7 @@ ${CANVAS_BRIDGE}
       a.href = url;
       a.download = `${projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'kodingin'}-prototype.zip`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success('Prototype interaktif offline (ZIP) berhasil diunduh');
     } catch (e) {
       toast.error((e as Error).message);

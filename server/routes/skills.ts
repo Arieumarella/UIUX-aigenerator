@@ -78,9 +78,32 @@ async function fetchGitHubText(startUrl: string): Promise<string> {
       continue;
     }
     if (!res.ok) throw new Error(`Gagal mengunduh SKILL.md (HTTP ${res.status})`);
-    const txt = await res.text();
-    if (txt.length > 102400) throw new Error('File SKILL.md terlalu besar (maks 100 KB)');
-    return txt;
+    const MAX_SKILL_BYTES = 102400;
+    const cl = Number(res.headers.get('content-length') || '0');
+    if (cl > MAX_SKILL_BYTES) throw new Error('File SKILL.md terlalu besar (maks 100 KB)');
+    if (!res.body) {
+      const txt = await res.text();
+      if (Buffer.byteLength(txt, 'utf8') > MAX_SKILL_BYTES) throw new Error('File SKILL.md terlalu besar (maks 100 KB)');
+      return txt;
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_SKILL_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error('File SKILL.md terlalu besar (maks 100 KB)');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks).toString('utf8');
   }
   throw new Error('Terlalu banyak redirect');
 }
@@ -98,14 +121,23 @@ function parseSkillMarkdown(rawMd: string): { frontName?: string; body: string }
   return { frontName, body };
 }
 
+function safeParseStringList(raw: string | null | undefined, fallback: string[]): string[] {
+  try {
+    const parsed = JSON.parse(raw || 'null');
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 skillsRoutes.get('/', (c) => {
   ensureSeeded();
   const rows = db.select().from(skills).orderBy(skills.sortOrder).all();
   return c.json(
     rows.map((r) => ({
       ...r,
-      taskScopes: JSON.parse(r.taskScopesJson),
-      contextTags: JSON.parse(r.contextTagsJson || '["always"]'),
+      taskScopes: safeParseStringList(r.taskScopesJson, ['generate']),
+      contextTags: safeParseStringList(r.contextTagsJson, ['always']),
       taskScopesJson: undefined,
       contextTagsJson: undefined,
     })),

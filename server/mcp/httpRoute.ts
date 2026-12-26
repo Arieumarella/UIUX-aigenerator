@@ -14,14 +14,13 @@ import { Kodingin_MCP_REGISTRY } from './registry.js';
 
 function resolvePublicOrigin(c: { req: { url: string; header: (k: string) => string | undefined } }): string {
   const reqOrigin = new URL(c.req.url).origin;
+  if (process.env.KF_TRUST_PROXY !== '1') return reqOrigin;
   const host = c.req.header('host');
   const fwdHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim();
   const proto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim();
-  // Only trust forwarded host/proto when the Host header itself matches it (same-origin proxy), never arbitrary client values.
   const chosenHost = fwdHost && fwdHost === host ? fwdHost : host;
-  if (!chosenHost) return reqOrigin;
+  if (!chosenHost || !/^[a-zA-Z0-9.:[\]-]+$/.test(chosenHost)) return reqOrigin;
   const validProto = proto === 'https' || proto === 'http' ? proto : reqOrigin.split(':')[0];
-  if (chosenHost !== host) return reqOrigin;
   return `${validProto}://${chosenHost}`;
 }
 
@@ -101,7 +100,12 @@ export function createMcpRoutes(appFetch: (req: Request) => Response | Promise<R
     }
 
     const origin = (process.env.KF_PUBLIC_URL || '').trim() || resolvePublicOrigin(c);
-    const client = createLoopbackApiClient(appFetch, getInternalLoopbackSecret(), origin);
+    const client = createLoopbackApiClient(
+      appFetch,
+      getInternalLoopbackSecret(),
+      origin,
+      sessionUser && !tokenOk ? sessionUser.id : undefined,
+    );
     const response = await processMcpPayload(Kodingin_MCP_REGISTRY, client, body);
     if (response === null) {
       return c.body(null, 202);

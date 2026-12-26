@@ -70,7 +70,7 @@ async function downloadPrototypeZipFile(projectId: string, projectName: string) 
   a.href = url;
   a.download = `${projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'kodingin'}-prototype.zip`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast.success('Prototype interaktif ZIP (0 token) diunduh');
 }
 
@@ -181,7 +181,11 @@ export default function InspectorPanel(props: Props) {
             clearPin={clearPin}
             onRunAiComments={async () => {
               setTab('ai');
-              await startJob('apply_comments', {});
+              try {
+                await startJob('apply_comments', {});
+              } catch (e) {
+                toast.error(`Gagal menjalankan AI: ${(e as Error).message}`);
+              }
             }}
           />
         )}
@@ -543,6 +547,8 @@ function AiTab({
     try {
       await onSendChat(text);
       setChatInput('');
+    } catch {
+      /* toast handled by onSendChat */
     } finally {
       setChatBusy(false);
     }
@@ -728,7 +734,7 @@ function AiTab({
               type="button"
               className="kf-btn-outline w-full !justify-between !py-2 !text-xs"
               disabled={!screen?.htmlContent || !openCommentsCount || jobBusy}
-              onClick={() => startJob('apply_comments', {})}
+              onClick={() => startJob('apply_comments', {}).catch((e: Error) => toast.error(e.message))}
             >
               <span className="flex items-center gap-2">
                 <Pin className="w-3.5 h-3.5 text-primary-500" /> Terapkan Komentar Terbuka
@@ -740,7 +746,7 @@ function AiTab({
               type="button"
               className="kf-btn-outline w-full !justify-between !py-2 !text-xs"
               disabled={!screen?.htmlContent || !lintIssues.length || jobBusy}
-              onClick={() => startJob('autofix', { issues: lintIssues })}
+              onClick={() => startJob('autofix', { issues: lintIssues }).catch((e: Error) => toast.error(e.message))}
             >
               <span className="flex items-center gap-2">
                 <Wand2 className="w-3.5 h-3.5 text-amber-500" /> Auto-Fix Masalah Lint
@@ -817,7 +823,7 @@ function AiTab({
               type="button"
               className="kf-btn-outline !py-1.5 !px-3 !text-xs shrink-0"
               disabled={jobBusy}
-              onClick={() => startJob('compile_code', { stack: compileStack })}
+              onClick={() => startJob('compile_code', { stack: compileStack }).catch((e: Error) => toast.error(e.message))}
             >
               <Download className="w-3.5 h-3.5" /> Compile
             </button>
@@ -979,6 +985,8 @@ function DirectEditTab({
   const qc = useQueryClient();
   const { mode, setMode } = useCanvas();
   const [form, setForm] = useState({ text: '', classes: '', bg: '', textColor: '', src: '', alt: '', nav: '' });
+  const [bgDirty, setBgDirty] = useState(false);
+  const [textColorDirty, setTextColorDirty] = useState(false);
   const [hasChildren, setHasChildren] = useState(false);
   const [sharedPart, setSharedPart] = useState<string | null>(null);
   const [applyGlobally, setApplyGlobally] = useState(false);
@@ -989,8 +997,9 @@ function DirectEditTab({
   const getEl = (uid?: string) => {
     if (!uid) return null;
     try {
+      const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(uid) : uid.replace(/["\\]/g, '\\$&');
       return (document.querySelector('iframe[title="canvas"]') as HTMLIFrameElement | null)?.contentDocument?.querySelector(
-        `[data-uid="${uid.replace(/"/g, '')}"]`,
+        `[data-uid="${esc}"]`,
       ) as HTMLElement | null;
     } catch {
       return null;
@@ -1007,6 +1016,8 @@ function DirectEditTab({
     setHasChildren(nested);
     setSharedPart(el.getAttribute('data-shared-part'));
     setApplyGlobally(false);
+    setBgDirty(false);
+    setTextColorDirty(false);
     setLibForm({ name: selected.uid.replace(/-/g, ' '), category: el.getAttribute('data-shared-part') || 'section' });
     setForm({
       text: nested ? '' : el.textContent || '',
@@ -1017,7 +1028,18 @@ function DirectEditTab({
       bg: cs ? rgbToHex(cs.backgroundColor) : '',
       textColor: cs ? rgbToHex(cs.color) : '',
     });
-  }, [selected?.uid]);
+  }, [selected?.uid, screen?.id, screen?.htmlContent]);
+
+  const cleanOuterHtml = (el: HTMLElement): string => {
+    const clone = el.cloneNode(true) as HTMLElement;
+    if (clone.hasAttribute('data-kf-hl')) {
+      clone.removeAttribute('data-kf-hl');
+      clone.style.outline = '';
+      clone.style.outlineOffset = '';
+      if (!clone.getAttribute('style')?.trim()) clone.removeAttribute('style');
+    }
+    return clone.outerHTML;
+  };
 
   const saveToLibrary = useMutation({
     mutationFn: () => {
@@ -1026,7 +1048,7 @@ function DirectEditTab({
       return api.post('/api/components', {
         name: libForm.name.trim(),
         category: libForm.category,
-        htmlContent: el.outerHTML,
+        htmlContent: cleanOuterHtml(el),
         projectId,
       });
     },
@@ -1060,12 +1082,21 @@ function DirectEditTab({
       if (!hasChildren || form.text.trim()) el.textContent = form.text;
     }
     el.setAttribute('class', form.classes);
-    if (selected?.tag === 'img' || form.src) el.setAttribute('src', form.src);
+    if (selected?.tag === 'img' || form.src) {
+      const compactSrc = form.src.trim().replace(/[\x00-\x20\x7f]+/g, '').toLowerCase();
+      const safeSrc =
+        !compactSrc ||
+        (!compactSrc.startsWith('javascript:') &&
+          !compactSrc.startsWith('vbscript:') &&
+          (!compactSrc.startsWith('data:') || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(compactSrc)));
+      if (safeSrc) el.setAttribute('src', form.src);
+      else toast.error('URL gambar tidak aman diblokir');
+    }
     if (selected?.tag === 'img' || form.alt) el.setAttribute('alt', form.alt);
     if (form.nav) el.setAttribute('data-nav', form.nav);
     else el.removeAttribute('data-nav');
-    if (form.bg) el.style.backgroundColor = form.bg;
-    if (form.textColor) el.style.color = form.textColor;
+    if (bgDirty) el.style.backgroundColor = form.bg || '';
+    if (textColorDirty) el.style.color = form.textColor || '';
     toast.info('Preview diterapkan di canvas — klik Simpan agar tersimpan');
   };
 
@@ -1082,7 +1113,7 @@ function DirectEditTab({
         `/api/projects/${projectId}/screens/${screen.id}/patch-element`,
         {
           targetUid: selected.uid,
-          newHtml: el.outerHTML,
+          newHtml: cleanOuterHtml(el),
           applyGlobally,
         },
       );
@@ -1193,13 +1224,19 @@ function DirectEditTab({
                   type="color"
                   className="h-9 w-10 rounded-lg border border-line-strong bg-panel p-0.5 cursor-pointer"
                   value={form.bg || '#ffffff'}
-                  onChange={(e) => setForm({ ...form, bg: e.target.value })}
+                  onChange={(e) => {
+                    setBgDirty(true);
+                    setForm({ ...form, bg: e.target.value });
+                  }}
                 />
                 <input
                   className="kf-input !py-1.5 !px-2 font-mono text-[11px]"
                   value={form.bg}
                   placeholder="auto"
-                  onChange={(e) => setForm({ ...form, bg: e.target.value })}
+                  onChange={(e) => {
+                    setBgDirty(true);
+                    setForm({ ...form, bg: e.target.value });
+                  }}
                 />
               </div>
             </div>
@@ -1210,13 +1247,19 @@ function DirectEditTab({
                   type="color"
                   className="h-9 w-10 rounded-lg border border-line-strong bg-panel p-0.5 cursor-pointer"
                   value={form.textColor || '#0f172a'}
-                  onChange={(e) => setForm({ ...form, textColor: e.target.value })}
+                  onChange={(e) => {
+                    setTextColorDirty(true);
+                    setForm({ ...form, textColor: e.target.value });
+                  }}
                 />
                 <input
                   className="kf-input !py-1.5 !px-2 font-mono text-[11px]"
                   value={form.textColor}
                   placeholder="auto"
-                  onChange={(e) => setForm({ ...form, textColor: e.target.value })}
+                  onChange={(e) => {
+                    setTextColorDirty(true);
+                    setForm({ ...form, textColor: e.target.value });
+                  }}
                 />
               </div>
             </div>
@@ -1512,6 +1555,7 @@ function AssetsTab({
   const [insertingId, setInsertingId] = useState<string | null>(null);
   const [type, setType] = useState('brand_logo');
   const [label, setLabel] = useState('');
+  const [snapBusy, setSnapBusy] = useState(false);
   const [usage, setUsage] = useState('');
 
   const { data: componentList } = useQuery({
@@ -1531,6 +1575,7 @@ function AssetsTab({
   const upload = async (files: FileList | null) => {
     if (!files?.length || !canEdit) return;
     setBusy(true);
+    let uploadedAny = false;
     try {
       for (const f of Array.from(files)) {
         const form = new FormData();
@@ -1539,14 +1584,15 @@ function AssetsTab({
         form.append('label', label);
         form.append('usage_note', usage);
         await api.upload(`/api/assets/${projectId}`, form);
+        uploadedAny = true;
       }
       setLabel('');
       setUsage('');
-      qc.invalidateQueries({ queryKey: ['assets', projectId] });
       toast.success('Asset berhasil diupload');
     } catch (e) {
       toast.error((e as Error).message || 'Gagal upload');
     } finally {
+      if (uploadedAny) qc.invalidateQueries({ queryKey: ['assets', projectId] });
       setBusy(false);
     }
   };
@@ -1644,9 +1690,13 @@ function AssetsTab({
                             type="button"
                             title="Hapus asset"
                             onClick={async () => {
-                              await api.del(`/api/assets/${projectId}/${a.id}`);
-                              qc.invalidateQueries({ queryKey: ['assets', projectId] });
-                              toast.success('Asset dihapus');
+                              try {
+                                await api.del(`/api/assets/${projectId}/${a.id}`);
+                                qc.invalidateQueries({ queryKey: ['assets', projectId] });
+                                toast.success('Asset dihapus');
+                              } catch (e) {
+                                toast.error(`Gagal menghapus asset: ${(e as Error).message}`);
+                              }
                             }}
                             className="p-1.5 rounded-lg bg-red-600/90 text-white hover:bg-red-600 cursor-pointer"
                           >
@@ -1705,6 +1755,8 @@ function AssetsTab({
                       setInsertingId(comp.id);
                       try {
                         await onInsertComponent(comp);
+                      } catch (e) {
+                        toast.error(`Gagal menyisipkan komponen: ${(e as Error).message}`);
                       } finally {
                         setInsertingId(null);
                       }
@@ -1740,6 +1792,7 @@ function HistoryTab({
 }) {
   const qc = useQueryClient();
   const [label, setLabel] = useState('');
+  const [snapBusy, setSnapBusy] = useState(false);
 
   const { data: snaps } = useQuery({
     queryKey: ['snaps', screen?.id],
@@ -1770,10 +1823,21 @@ function HistoryTab({
           <button
             type="button"
             className="kf-btn-outline w-full !py-2 !text-xs"
-            disabled={!screen.htmlContent || saveHtml.isPending}
-            onClick={() => {
-              saveHtml.mutate({ screenId: screen.id, html: screen.htmlContent, label: label.trim() || 'manual save' });
-              setLabel('');
+            disabled={!screen.htmlContent || saveHtml.isPending || snapBusy}
+            onClick={async () => {
+              if (snapBusy) return;
+              setSnapBusy(true);
+              const snapLabel = label.trim() || 'manual save';
+              try {
+                await api.post(`/api/projects/${projectId}/screens/${screen.id}/snapshots`, { label: snapLabel });
+                setLabel('');
+                qc.invalidateQueries({ queryKey: ['snaps', screen.id] });
+                toast.success('Snapshot versi tersimpan');
+              } catch (e) {
+                toast.error(`Gagal menyimpan snapshot: ${(e as Error).message}`);
+              } finally {
+                setSnapBusy(false);
+              }
             }}
           >
             <Save className="w-3.5 h-3.5" /> Simpan Snapshot Versi
@@ -1934,9 +1998,13 @@ function ShareTab({
                     type="button"
                     title="Hapus link"
                     onClick={async () => {
-                      await api.del(`/api/share/admin/link/${s.id}`);
-                      qc.invalidateQueries({ queryKey: ['shares', projectId] });
-                      toast.success('Share link dihapus');
+                      try {
+                        await api.del(`/api/share/admin/link/${s.id}`);
+                        qc.invalidateQueries({ queryKey: ['shares', projectId] });
+                        toast.success('Share link dihapus');
+                      } catch (e) {
+                        toast.error(`Gagal menghapus share link: ${(e as Error).message}`);
+                      }
                     }}
                     className="kf-btn-ghost !p-1.5 text-red-500 hover:bg-red-500/10"
                   >

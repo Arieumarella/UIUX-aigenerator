@@ -2,7 +2,7 @@
 export type Platform = 'web' | 'mobile' | 'desktop' | 'responsive';
 export type TargetStack = 'html' | 'react' | 'vue' | 'svelte';
 export type ProjectType = 'uiux' | 'fullstack';
-export type TaskScope = 'generate' | 'patch' | 'autofix' | 'compile';
+export type TaskScope = 'generate' | 'patch' | 'autofix' | 'compile' | 'spec' | 'db' | 'api' | 'client' | 'infra';
 export type SkillContextTag =
   | 'always'
   | 'dashboard'

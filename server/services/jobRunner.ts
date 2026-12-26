@@ -51,7 +51,7 @@ export async function runChatWithContinue(
         { role: 'user', content: followInstruction },
       ],
       maxTokens: opts.maxTokens,
-      model: opts.model,
+      model: result.modelUsed || opts.model,
       responseJson: false,
       signal: opts.signal,
       onDelta: opts.onDelta,
@@ -79,6 +79,8 @@ export async function runChatWithContinue(
 
 export function createJob(jobType: JobType, projectId?: string, screenId?: string, payload?: JobPayload): string {
   const id = crypto.randomUUID();
+  const controller = new AbortController();
+  controllers.set(id, controller);
   db.insert(aiJobs)
     .values({
       id,
@@ -91,13 +93,15 @@ export function createJob(jobType: JobType, projectId?: string, screenId?: strin
       updatedAt: nowMs(),
     })
     .run();
-  queueMicrotask(() => runJob(id, payload));
+  queueMicrotask(() => {
+    runJob(id, controller, payload).catch((err) => {
+      console.error('[jobRunner] unhandled failure:', id, err);
+    });
+  });
   return id;
 }
 
-async function runJob(id: string, payload?: JobPayload) {
-  const controller = new AbortController();
-  controllers.set(id, controller);
+async function runJob(id: string, controller: AbortController, payload?: JobPayload) {
   let memBuf = '';
   let lastFlush = 0;
   liveBuffers.set(id, '');
@@ -106,15 +110,27 @@ async function runJob(id: string, payload?: JobPayload) {
     liveBuffers.set(id, memBuf);
     bus.publish(id, chunk);
     const now = Date.now();
-    if (now - lastFlush >= 1000) {
+    if (now - lastFlush >= 2500) {
       lastFlush = now;
-      db.update(aiJobs)
-        .set({ streamBuffer: memBuf, updatedAt: nowMs() })
-        .where(eq(aiJobs.id, id))
-        .run();
+      try {
+        db.update(aiJobs)
+          .set({ streamBuffer: memBuf, updatedAt: nowMs() })
+          .where(eq(aiJobs.id, id))
+          .run();
+      } catch {
+        /* best-effort checkpoint */
+      }
     }
   };
   try {
+    if (controller.signal.aborted) {
+      db.update(aiJobs)
+        .set({ status: 'cancelled', errorMessage: 'Cancelled', updatedAt: nowMs() })
+        .where(eq(aiJobs.id, id))
+        .run();
+      bus.publish(id, null);
+      return;
+    }
     db.update(aiJobs).set({ status: 'running', updatedAt: nowMs() }).where(eq(aiJobs.id, id)).run();
     bus.publish(id, '');
     if (!payload?.messages?.length) throw new Error('Job payload missing messages');
@@ -142,15 +158,19 @@ async function runJob(id: string, payload?: JobPayload) {
     bus.publish(id, null);
   } catch (err) {
     const aborted = controller.signal.aborted;
-    db.update(aiJobs)
-      .set({
-        status: aborted ? 'cancelled' : 'failed',
-        streamBuffer: memBuf,
-        errorMessage: aborted ? 'Cancelled' : String((err as Error)?.message || err).slice(0, 1000),
-        updatedAt: nowMs(),
-      })
-      .where(eq(aiJobs.id, id))
-      .run();
+    try {
+      db.update(aiJobs)
+        .set({
+          status: aborted ? 'cancelled' : 'failed',
+          streamBuffer: memBuf,
+          errorMessage: aborted ? 'Cancelled' : String((err as Error)?.message || err).slice(0, 1000),
+          updatedAt: nowMs(),
+        })
+        .where(eq(aiJobs.id, id))
+        .run();
+    } catch (dbErr) {
+      console.error('[jobRunner] failed to persist terminal job state:', id, dbErr);
+    }
     bus.publish(id, null);
   } finally {
     liveBuffers.delete(id);
@@ -190,7 +210,10 @@ export const bus = {
     subs.get(jobId)!.add(fn);
   },
   unsubscribe(jobId: string, fn: Sub) {
-    subs.get(jobId)?.delete(fn);
+    const set = subs.get(jobId);
+    if (!set) return;
+    set.delete(fn);
+    if (set.size === 0) subs.delete(jobId);
   },
   close(jobId: string) {
     subs.delete(jobId);

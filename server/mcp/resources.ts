@@ -50,6 +50,16 @@ export const MCP_RESOURCES: McpResourceDef[] = [
   },
 ];
 
+function safeDecodeSegment(seg: string): string | null {
+  try {
+    const decoded = decodeURIComponent(seg);
+    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 export const MCP_RESOURCE_TEMPLATES: McpResourceTemplateDef[] = [
   {
     uriTemplate: 'kodingin://projects/{projectId}',
@@ -58,7 +68,9 @@ export const MCP_RESOURCE_TEMPLATES: McpResourceTemplateDef[] = [
     mimeType: 'application/json',
     match: (uri) => {
       const m = uri.match(/^kodingin:\/\/projects\/([^/]+)$/);
-      return m ? { projectId: decodeURIComponent(m[1]) } : null;
+      if (!m) return null;
+      const projectId = safeDecodeSegment(m[1]);
+      return projectId ? { projectId } : null;
     },
     read: async (client, { projectId }) => {
       const [project, screens] = await Promise.all([
@@ -75,7 +87,10 @@ export const MCP_RESOURCE_TEMPLATES: McpResourceTemplateDef[] = [
     mimeType: 'text/html',
     match: (uri) => {
       const m = uri.match(/^kodingin:\/\/projects\/([^/]+)\/screens\/([^/]+)$/);
-      return m ? { projectId: decodeURIComponent(m[1]), screenId: decodeURIComponent(m[2]) } : null;
+      if (!m) return null;
+      const projectId = safeDecodeSegment(m[1]);
+      const screenId = safeDecodeSegment(m[2]);
+      return projectId && screenId ? { projectId, screenId } : null;
     },
     read: async (client, { projectId, screenId }) => {
       const screen = await client.request<{ htmlContent?: string }>(
@@ -92,7 +107,9 @@ export const MCP_RESOURCE_TEMPLATES: McpResourceTemplateDef[] = [
     mimeType: 'application/json',
     match: (uri) => {
       const m = uri.match(/^kodingin:\/\/projects\/([^/]+)\/app-files$/);
-      return m ? { projectId: decodeURIComponent(m[1]) } : null;
+      if (!m) return null;
+      const projectId = safeDecodeSegment(m[1]);
+      return projectId ? { projectId } : null;
     },
     read: async (client, { projectId }) => {
       const files = await client.request('GET', `/api/app/${encodeURIComponent(projectId)}/files`);

@@ -5,8 +5,11 @@ export function safeRepoPath(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
   if (!cleaned || cleaned.length > 220) return null;
-  if (cleaned.includes('..') || cleaned.includes('\0')) return null;
-  if (!/^[a-zA-Z0-9._@/-]+$/.test(cleaned)) return null;
+  if (cleaned.includes('\0') || /[<>:"|?*]/.test(cleaned)) return null;
+  const segments = cleaned.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  // Allow Next.js dynamic/catch-all/route-group ([id], [[...route]], (auth)) and SvelteKit (+page.svelte).
+  if (!/^[a-zA-Z0-9._@/\[\]()+-]+$/.test(cleaned)) return null;
   return cleaned;
 }
 
@@ -177,6 +180,28 @@ export function summarizeScreenHtml(html: string, maxChars = 700): string {
   return summary.length > maxChars ? `${summary.slice(0, Math.max(0, maxChars - 1))}…` : summary;
 }
 
+function normalizeCssForCheck(raw: string): string {
+  return raw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/[\u0000-\u0020\u007f]+/g, '')
+    .toLowerCase();
+}
+
+function isDangerousCss(raw: string): boolean {
+  const cssCheck = normalizeCssForCheck(raw);
+  return (
+    /url\(['"]?(javascript:|vbscript:|data:(?!image\/(?:png|jpeg|jpg|webp|gif);base64,))/.test(cssCheck) ||
+    /expression\(/.test(cssCheck) ||
+    cssCheck.includes('@import') ||
+    cssCheck.includes('behavior:') ||
+    cssCheck.includes('-moz-binding:')
+  );
+}
+
 /**
  * Strip dangerous scripts, embedded frames, inline `on*` event handlers, and unsafe
  * `javascript:`/`vbscript:` URIs from AI-generated or user-edited HTML while keeping
@@ -184,23 +209,79 @@ export function summarizeScreenHtml(html: string, maxChars = 700): string {
  */
 export function sanitizeAiHtml(html: string): string {
   if (!html?.trim()) return html;
-  const root = parse(html, { comment: true });
+  // Normalize slash-delimited opening tags like `<script/x>` and `<img/src="x"/onerror=alert(1)>` so parser sees real tag/attr boundaries.
+  const preNormalized = html
+    .replace(/<(\/?[a-zA-Z][a-zA-Z0-9:-]*)\/+(?=[^\s/>])/g, '<$1 ')
+    .replace(/<[a-zA-Z][^>]*>/g, (tag) => {
+      if (tag.endsWith('/>')) {
+        const inner = tag.slice(0, -2);
+        return `${inner.replace(/("[^"]*"|'[^']*')|\/+(?=[a-zA-Z_:@-]+=)/g, (m, q?: string) => (q ? m : ' '))}/>`;
+      }
+      return tag.replace(/("[^"]*"|'[^']*')|\/+(?=[a-zA-Z_:@-]+=)/g, (m, q?: string) => (q ? m : ' '));
+    });
+  const root = parse(preNormalized, { comment: true });
 
-  root.querySelectorAll('script, iframe, object, embed, meta').forEach((el) => el.remove());
+  root.querySelectorAll('script, iframe, object, embed, meta, base, foreignobject, animate, set, animatetransform, animatemotion, noscript, noembed, noframes, xmp, plaintext').forEach((el) => el.remove());
 
-  const urlAttrs = ['href', 'src', 'action', 'formaction', 'xlink:href'];
+  for (const styleEl of root.querySelectorAll('style')) {
+    if (isDangerousCss(styleEl.textContent || '')) {
+      styleEl.remove();
+    }
+  }
+
+  const urlAttrs = ['href', 'src', 'action', 'formaction', 'xlink:href', 'srcset', 'poster', 'data', 'background', 'ping'];
+  const safeRasterData = /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i;
+  const isBadUrl = (lowerKey: string, rawVal: string) => {
+    const normalized = rawVal.trim().replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+    return (
+      normalized.startsWith('javascript:') ||
+      normalized.startsWith('vbscript:') ||
+      (normalized.startsWith('data:') &&
+        !((lowerKey === 'src' || lowerKey === 'poster') && safeRasterData.test(normalized)))
+    );
+  };
+
   for (const el of root.querySelectorAll('*')) {
+    // Re-serialize via deduplicated attribute map to prevent duplicate-attribute bypasses (`href="ok" href="javascript:..."`).
+    const rawAttrs = el.rawAttrs;
+    if (rawAttrs && /([a-zA-Z_:][-a-zA-Z0-9_.:]*)\s*=[\s\S]*?\b\1\s*=/i.test(rawAttrs)) {
+      const seen = new Set<string>();
+      const cleanedPairs: string[] = [];
+      for (const m of rawAttrs.matchAll(/([a-zA-Z_:][-a-zA-Z0-9_.:]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+        const attrName = m[1].toLowerCase();
+        if (seen.has(attrName)) continue;
+        seen.add(attrName);
+        cleanedPairs.push(m[0]);
+      }
+      el.rawAttrs = cleanedPairs.join(' ');
+    }
     for (const key of Object.keys(el.attributes)) {
       if (/^on[a-z]+$/i.test(key)) {
         el.removeAttribute(key);
         continue;
       }
-      if (urlAttrs.includes(key.toLowerCase())) {
-        const val = (el.getAttribute(key) || '').trim();
-        // Browsers strip ASCII control chars/whitespace before parsing URL schemes (java\tscript:).
-        const normalized = val.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-        if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
-          if (key.toLowerCase() === 'href') el.setAttribute('href', '#');
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === 'style') {
+        const st = el.getAttribute(key) || '';
+        if (isDangerousCss(st)) {
+          el.removeAttribute(key);
+        }
+        continue;
+      }
+      if (urlAttrs.includes(lowerKey)) {
+        const val = el.getAttribute(key) || '';
+        if (lowerKey === 'srcset') {
+          const safeParts = val
+            .split(',')
+            .map((p) => p.trim())
+            .filter((p) => {
+              const url = p.split(/\s+/)[0] || '';
+              return url && !isBadUrl('src', url);
+            });
+          if (safeParts.length) el.setAttribute(key, safeParts.join(', '));
+          else el.removeAttribute(key);
+        } else if (isBadUrl(lowerKey, val)) {
+          if (lowerKey === 'href') el.setAttribute('href', '#');
           else el.removeAttribute(key);
         }
       }

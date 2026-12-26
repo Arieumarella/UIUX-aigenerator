@@ -46,23 +46,39 @@ function balancedJsonEnd(text: string, start: number): number {
 }
 
 export function extractJson<T>(content: string): T {
-  let text = content.trim();
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fence) text = fence[1].trim();
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    /* fall through to bracket scan */
-  }
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch !== '{' && ch !== '[') continue;
-    const end = balancedJsonEnd(text, i);
-    if (end === -1) continue;
+  const raw = content.trim();
+  const directCandidates: string[] = [];
+  // Prefer outermost fenced block first (handles inner ``` blocks inside JSON strings like README.md).
+  const outerFence = raw.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/);
+  if (outerFence) directCandidates.push(outerFence[1].trim());
+  const firstFence = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (firstFence) directCandidates.push(firstFence[1].trim());
+  directCandidates.push(raw);
+
+  // Pass 1: try direct JSON.parse on all candidates before any substring scan.
+  for (const text of directCandidates) {
     try {
-      return JSON.parse(text.slice(i, end)) as T;
+      return JSON.parse(text) as T;
     } catch {
       /* try next candidate */
+    }
+  }
+
+  // Pass 2: balanced scan only on outerFence / raw (never truncated firstFence) so inner examples never win.
+  const scanCandidates = outerFence ? [outerFence[1].trim(), raw] : [raw];
+  for (const text of scanCandidates) {
+    let attempts = 0;
+    for (let i = 0; i < text.length && attempts < 200; i++) {
+      const ch = text[i];
+      if (ch !== '{' && ch !== '[') continue;
+      const end = balancedJsonEnd(text, i);
+      if (end === -1) continue;
+      attempts++;
+      try {
+        return JSON.parse(text.slice(i, end)) as T;
+      } catch {
+        /* try next candidate */
+      }
     }
   }
   throw new Error('JSON tidak valid pada output AI');

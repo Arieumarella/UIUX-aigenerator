@@ -24,10 +24,15 @@ export function verifyPassword(password: string, stored: string): boolean {
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
 export function createSession(userId: string, ip?: string, userAgent?: string): string {
   const token = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashSessionToken(token);
   db.insert(sessions).values({
-    id: token, userId, ipAddress: ip || null, userAgent: userAgent || null,
+    id: tokenHash, userId, ipAddress: ip || null, userAgent: userAgent || null,
     expiresAt: nowMs() + SESSION_TTL_MS, createdAt: nowMs(),
   }).run();
   // purge expired occasionally
@@ -37,20 +42,21 @@ export function createSession(userId: string, ip?: string, userAgent?: string): 
 
 export function getSessionUser(token?: string) {
   if (!token) return null;
-  const row = db.select().from(sessions).where(eq(sessions.id, token)).get();
+  const tokenHash = hashSessionToken(token);
+  const row = db.select().from(sessions).where(eq(sessions.id, tokenHash)).get();
   if (!row) return null;
-  if (row.expiresAt < nowMs()) { db.delete(sessions).where(eq(sessions.id, token)).run(); return null; }
+  if (row.expiresAt < nowMs()) { db.delete(sessions).where(eq(sessions.id, tokenHash)).run(); return null; }
   const user = db.select().from(users).where(eq(users.id, row.userId)).get();
   return user ? { id: user.id, username: user.username, role: normalizeRole(user.role) } : null;
 }
 
 export function destroySession(token: string) {
-  db.delete(sessions).where(eq(sessions.id, token)).run();
+  db.delete(sessions).where(eq(sessions.id, hashSessionToken(token))).run();
 }
 
 export function invalidateUserSessions(userId: string, keepToken?: string) {
   if (keepToken) {
-    db.delete(sessions).where(and(eq(sessions.userId, userId), ne(sessions.id, keepToken))).run();
+    db.delete(sessions).where(and(eq(sessions.userId, userId), ne(sessions.id, hashSessionToken(keepToken)))).run();
   } else {
     db.delete(sessions).where(eq(sessions.userId, userId)).run();
   }

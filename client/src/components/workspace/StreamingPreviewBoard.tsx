@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Sparkles, X } from 'lucide-react';
-import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
+import { formatTokensCss, sanitizePreviewHtml } from '../../lib/sanitizeHtml';
 import { VIEWPORT_WIDTH } from '../../lib/store';
 import { buildFontsHeadTags } from '../../../../shared/fonts';
 
@@ -71,9 +71,7 @@ export default function StreamingPreviewBoard({
 
   // Initialize ONE stable shell srcdoc so Tailwind CDN never reloads per token chunk
   const shellSrcdoc = useMemo(() => {
-    const tokensCss = Object.entries(tokens)
-      .map(([k, v]) => `${k}: ${v};`)
-      .join(' ');
+    const tokensCss = formatTokensCss(tokens);
     return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://cdn.tailwindcss.com"></script>
 <script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>
@@ -86,10 +84,38 @@ html, body { margin: 0; padding: 0; min-height: 100%; }
 </style>
 </head><body class="${darkPreview ? 'bg-zinc-950 text-zinc-100' : 'bg-white text-slate-900'}">
 <div id="kf-stream-root"></div>
+<script>
+window.addEventListener('message', function(ev) {
+  if (ev.source !== window.parent || !ev.data) return;
+  if (ev.data.type !== 'KF_STREAM_HTML') return;
+  var root = document.getElementById('kf-stream-root');
+  if (!root) return;
+  root.innerHTML = ev.data.html || '';
+  try { if (window.lucide) window.lucide.createIcons(); } catch(e) {}
+  try { parent.postMessage({ type: 'KF_STREAM_HEIGHT', height: Math.min(10000, Math.max(680, document.body.scrollHeight || 720)) }, '*'); } catch(e) {}
+});
+</script>
 </body></html>`;
   }, [tokens, darkPreview]);
 
-  // Throttled zero-flash DOM injection into #kf-stream-root inside the running iframe
+  const [frameReady, setFrameReady] = useState(false);
+
+  useEffect(() => {
+    setFrameReady(false);
+  }, [shellSrcdoc]);
+
+  useEffect(() => {
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.source !== iframeRef.current?.contentWindow) return;
+      if (ev.data?.type === 'KF_STREAM_HEIGHT' && typeof ev.data.height === 'number') {
+        setContentH(Math.min(10000, Math.max(680, ev.data.height)));
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  // Throttled zero-flash DOM injection via postMessage (keeps iframe sandboxed without allow-same-origin)
   useEffect(() => {
     const inject = () => {
       const fragment = cleanStreamingFragment(rawStream);
@@ -97,21 +123,13 @@ html, body { margin: 0; padding: 0; min-height: 100%; }
         setHasHtml(false);
         return;
       }
+      if (!frameReady || !iframeRef.current?.contentWindow) return;
       setHasHtml(true);
-      const doc = iframeRef.current?.contentDocument;
-      const root = doc?.getElementById('kf-stream-root');
-      if (!doc || !root) return;
-
       lastAppliedAtRef.current = Date.now();
-      root.innerHTML = sanitizePreviewHtml(fragment);
-      try {
-        const win = iframeRef.current?.contentWindow as (Window & { lucide?: { createIcons: () => void } }) | null;
-        win?.lucide?.createIcons();
-      } catch {
-        // ignore icon init error mid-stream
-      }
-      const nextH = Math.min(10000, Math.max(680, doc.body?.scrollHeight || 720));
-      setContentH(nextH);
+      iframeRef.current.contentWindow.postMessage(
+        { type: 'KF_STREAM_HTML', html: sanitizePreviewHtml(fragment) },
+        '*',
+      );
     };
 
     const elapsed = Date.now() - lastAppliedAtRef.current;
@@ -121,7 +139,7 @@ html, body { margin: 0; padding: 0; min-height: 100%; }
     }
     const t = setTimeout(inject, 350 - elapsed);
     return () => clearTimeout(t);
-  }, [rawStream]);
+  }, [rawStream, frameReady]);
 
   const zoom = Math.min(1, Math.max(0.25, Math.max(200, boardWidth - 72) / frameW));
   const scaledW = Math.round(frameW * zoom);
@@ -165,7 +183,8 @@ html, body { margin: 0; padding: 0; min-height: 100%; }
               ref={iframeRef}
               title="streaming-canvas"
               srcDoc={shellSrcdoc}
-              sandbox="allow-scripts allow-same-origin"
+              onLoad={() => setFrameReady(true)}
+              sandbox="allow-scripts"
               className="w-full block"
               style={{ border: 0, height: contentH }}
             />

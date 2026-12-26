@@ -33,55 +33,86 @@ export class RouterError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+const CONNECT_TIMEOUT_MS = 60_000;
+const IDLE_CHUNK_TIMEOUT_MS = 90_000;
+
 async function streamChat(cfg: RouterConfig, opts: ChatOptions, model: string): Promise<ChatResult> {
   const base = cfg.baseUrl.replace(/\/$/, '');
-  const res = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
-    },
-    body: JSON.stringify({
-      model,
-      messages: opts.messages,
-      max_tokens: opts.maxTokens ?? cfg.maxTokens,
-      temperature: opts.temperature ?? cfg.temperature,
-      stream: true,
-      stream_options: { include_usage: true },
-      ...(opts.responseJson ? { response_format: { type: 'json_object' } } : {}),
-    }),
-    signal: opts.signal,
-  });
-  if (!res.ok || !res.body) {
-    const text = await res.text().catch(() => '');
-    const hasImage = opts.messages.some(
-      (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'),
-    );
-    const visionHint =
-      hasImage &&
-      (res.status === 400 || res.status === 422) &&
-      /image|vision|multimodal|content/i.test(text)
-        ? ' — Model yang dipilih tidak mendukung input gambar (Vision). Atur Vision Model di Pengaturan > AI Router.'
-        : '';
-    throw new RouterError(res.status, `Router ${res.status}: ${text.slice(0, 300)}${visionHint}`);
+  const reqCtrl = new AbortController();
+  const onParentAbort = () => reqCtrl.abort(opts.signal?.reason);
+  if (opts.signal) {
+    if (opts.signal.aborted) reqCtrl.abort(opts.signal.reason);
+    else opts.signal.addEventListener('abort', onParentAbort, { once: true });
   }
-  let content = '';
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let finishReason = '';
-  let sawSse = false;
-  let rawNonSse = '';
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = '';
-  const processLine = (line: string) => {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('data:')) return;
-    sawSse = true;
-    const data = trimmed.slice(5).trim();
-    if (!data || data === '[DONE]') return;
-    try {
-      const json = JSON.parse(data);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armTimeout = (ms: number, label: string) => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => reqCtrl.abort(new RouterError(504, label)), ms);
+  };
+  armTimeout(CONNECT_TIMEOUT_MS, 'AI router connect/header timeout');
+
+  try {
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model,
+        messages: opts.messages,
+        max_tokens: opts.maxTokens ?? cfg.maxTokens,
+        temperature: opts.temperature ?? cfg.temperature,
+        stream: true,
+        stream_options: { include_usage: true },
+        ...(opts.responseJson ? { response_format: { type: 'json_object' } } : {}),
+      }),
+      signal: reqCtrl.signal,
+    });
+    if (!res.ok || !res.body) {
+      const text = await res.text().catch(() => '');
+      const hasImage = opts.messages.some(
+        (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'),
+      );
+      const visionHint =
+        hasImage &&
+        (res.status === 400 || res.status === 422) &&
+        /image|vision|multimodal|content/i.test(text)
+          ? ' — Model yang dipilih tidak mendukung input gambar (Vision). Atur Vision Model di Pengaturan > AI Router.'
+          : '';
+      throw new RouterError(res.status, `Router ${res.status}: ${text.slice(0, 300)}${visionHint}`);
+    }
+    let content = '';
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let finishReason = '';
+    let sawSse = false;
+    let rawNonSse = '';
+    let streamDone = false;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) return;
+      if (!sawSse) {
+        sawSse = true;
+        rawNonSse = '';
+      }
+      const data = trimmed.slice(5).trim();
+      if (!data || data === '[DONE]') return;
+      let json: Record<string, any>;
+      try {
+        json = JSON.parse(data);
+      } catch {
+        return; /* partial JSON line */
+      }
+      if (!json || typeof json !== 'object') return;
+      if (json.error) {
+        const msg = typeof json.error === 'string' ? json.error : json.error.message || JSON.stringify(json.error);
+        const status = typeof json.error?.code === 'number' && json.error.code >= 400 && json.error.code < 600 ? json.error.code : 502;
+        throw new RouterError(status, `Router stream error: ${String(msg).slice(0, 300)}`);
+      }
       if (json.choices?.[0]?.finish_reason) finishReason = json.choices[0].finish_reason;
       const delta = json.choices?.[0]?.delta?.content;
       if (typeof delta === 'string') {
@@ -92,52 +123,67 @@ async function streamChat(cfg: RouterConfig, opts: ChatOptions, model: string): 
         promptTokens = json.usage.prompt_tokens ?? promptTokens;
         completionTokens = json.usage.completion_tokens ?? completionTokens;
       }
-    } catch {
-      /* partial JSON line */
+    };
+    try {
+      while (true) {
+        armTimeout(IDLE_CHUNK_TIMEOUT_MS, 'AI router stream idle timeout');
+        const { done, value } = await reader.read();
+        if (done) {
+          streamDone = true;
+          break;
+        }
+        const chunk = decoder.decode(value, { stream: true });
+        if (!sawSse) rawNonSse += chunk;
+        buf += chunk;
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) processLine(line);
+      }
+    } finally {
+      if (!streamDone) reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
-  };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    rawNonSse += chunk;
-    buf += chunk;
-    const lines = buf.split('\n');
-    buf = lines.pop() || '';
-    for (const line of lines) processLine(line);
-  }
-  const tailDecoded = decoder.decode();
-  if (tailDecoded) {
-    rawNonSse += tailDecoded;
-    buf += tailDecoded;
-  }
-  if (buf.trim()) processLine(buf);
+    const tailDecoded = decoder.decode();
+    if (tailDecoded) {
+      if (!sawSse) rawNonSse += tailDecoded;
+      buf += tailDecoded;
+    }
+    if (buf.trim()) processLine(buf);
 
-  // Fallback for routers that ignore stream:true and return a plain JSON completion.
-  if (!sawSse) {
-    const raw = rawNonSse.trim();
-    if (raw) {
-      try {
-        const json = JSON.parse(raw);
-        const msg = json.choices?.[0]?.message?.content ?? json.choices?.[0]?.delta?.content;
+    // Fallback for routers that ignore stream:true and return a plain JSON completion.
+    if (!sawSse) {
+      const raw = rawNonSse.trim();
+      if (raw) {
+        let json: Record<string, any> | null = null;
+        try {
+          json = JSON.parse(raw);
+        } catch {
+          json = null;
+        }
+        if (json?.error) {
+          const msg = typeof json.error === 'string' ? json.error : json.error.message || JSON.stringify(json.error);
+          throw new RouterError(502, `Router error: ${String(msg).slice(0, 300)}`);
+        }
+        const msg = json?.choices?.[0]?.message?.content ?? json?.choices?.[0]?.delta?.content;
         if (typeof msg === 'string') {
           content = msg;
           opts.onDelta?.(msg);
         }
-        if (json.choices?.[0]?.finish_reason) finishReason = json.choices[0].finish_reason;
-        if (json.usage) {
+        if (json?.choices?.[0]?.finish_reason) finishReason = json.choices[0].finish_reason;
+        if (json?.usage) {
           promptTokens = json.usage.prompt_tokens ?? promptTokens;
           completionTokens = json.usage.completion_tokens ?? completionTokens;
         }
-      } catch {
-        /* not JSON */
       }
     }
+    if (!content.trim()) throw new RouterError(502, 'Empty completion from router');
+    // Estimate tokens when usage absent (~4 chars/token)
+    if (!completionTokens) completionTokens = Math.ceil(content.length / 4);
+    return { content, modelUsed: model, promptTokens, completionTokens, finishReason };
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onParentAbort);
   }
-  if (!content.trim()) throw new RouterError(502, 'Empty completion from router');
-  // Estimate tokens when usage absent (~4 chars/token)
-  if (!completionTokens) completionTokens = Math.ceil(content.length / 4);
-  return { content, modelUsed: model, promptTokens, completionTokens, finishReason };
 }
 
 export async function chatWithFallback(cfg: RouterConfig, opts: ChatOptions): Promise<ChatResult> {
@@ -176,5 +222,8 @@ export async function fetchModels(cfg: RouterConfig): Promise<string[]> {
   });
   if (!res.ok) throw new RouterError(res.status, `Router ${res.status}`);
   const json = await res.json();
-  return (json.data || []).map((m: { id: string }) => m.id);
+  if (!Array.isArray(json?.data)) return [];
+  return json.data
+    .map((m: unknown) => (m && typeof m === 'object' ? (m as { id?: unknown }).id : undefined))
+    .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0);
 }

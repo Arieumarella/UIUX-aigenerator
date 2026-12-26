@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X, Save, Sparkles, Loader2, Dna, FileText, Palette, Sliders } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type ProjectFull, type SkillRow } from '../../lib/api';
@@ -113,6 +113,13 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
   const [tokensDraft, setTokensDraft] = useState<Record<string, string>>(initialTokens);
   const [rethemeBusy, setRethemeBusy] = useState(false);
   const [disabledIds, setDisabledIds] = useState<string[]>(initialDisabled);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const { data: allSkills } = useQuery({
     queryKey: ['skills'],
@@ -441,15 +448,41 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
                   onClick={async () => {
                     setRethemeBusy(true);
                     try {
-                      await save.mutateAsync();
+                      // Save directly without triggering save.onSuccess -> onClose() so the progress poll stays visible.
+                      await api.put(`/api/projects/${project.id}`, {
+                        name: name.trim() || project.name,
+                        description,
+                        projectType,
+                        platform,
+                        targetStack,
+                        prdMarkdown,
+                        stylePreset,
+                        sharedLayout,
+                        designTokensJson: JSON.stringify(tokensDraft),
+                        disabledSkillIdsJson: JSON.stringify(disabledIds),
+                      });
+                      qc.invalidateQueries({ queryKey: ['project', project.id] });
+                      qc.invalidateQueries({ queryKey: ['projects'] });
                       await api.post(`/api/projects/${project.id}/retheme`, { tokens: tokensDraft });
                       toast.info('Re-theme dimulai — semua screen akan diperbarui bertahap');
-                      // Poll sampai selesai, lalu refresh kanvas
-                      for (;;) {
+                      // Poll until finished (capped + tolerates transient network errors + stops on unmount)
+                      let pollErrs = 0;
+                      for (let i = 0; i < 120 && mountedRef.current; i++) {
                         await new Promise((r) => setTimeout(r, 3000));
-                        const st = await api.get<{ status: string; completed?: number; total?: number }>(
-                          `/api/projects/${project.id}/retheme`,
-                        );
+                        if (!mountedRef.current) break;
+                        let st: { status: string; completed?: number; total?: number };
+                        try {
+                          st = await api.get<{ status: string; completed?: number; total?: number }>(
+                            `/api/projects/${project.id}/retheme`,
+                          );
+                          pollErrs = 0;
+                        } catch {
+                          if (++pollErrs >= 5) {
+                            toast.error('Koneksi terputus saat memantau progres re-theme');
+                            break;
+                          }
+                          continue;
+                        }
                         if (st.status !== 'running') {
                           if (st.status === 'completed') {
                             qc.invalidateQueries({ queryKey: ['screens', project.id] });
@@ -463,11 +496,11 @@ export default function PrdDrawerModal({ project, onLiveTokens, onOpenTokensExpo
                     } catch (e) {
                       toast.error(`Gagal memulai re-theme: ${(e as Error).message}`);
                     } finally {
-                      setRethemeBusy(false);
+                      if (mountedRef.current) setRethemeBusy(false);
                     }
                   }}
                 >
-                  {rethemeBusy ? 'Memulai…' : 'Terapkan ke Semua Screen (AI)'}
+                  {rethemeBusy ? 'Menerapkan tema…' : 'Terapkan ke Semua Screen (AI)'}
                 </button>
               </div>
             </div>

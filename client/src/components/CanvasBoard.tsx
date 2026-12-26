@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { useCanvas, VIEWPORT_WIDTH, type CanvasMode } from '../lib/store';
 import { CANVAS_BRIDGE } from '../canvas/bridgeScript';
-import { sanitizePreviewHtml } from '../lib/sanitizeHtml';
+import { formatTokensCss, sanitizePreviewHtml } from '../lib/sanitizeHtml';
 import { buildFontsHeadTags } from '../../../shared/fonts';
 import type { HostToBridge, BridgeToHost } from '../../../shared/types';
 
@@ -60,17 +60,18 @@ export default function CanvasBoard({
   const chromeBottomH = !deviceChrome ? 0 : viewport === 'mobile' ? 18 : 0;
   const totalH = Math.max(640, contentH) + chromeTopH + chromeBottomH;
 
+  const initialTokensRef = useRef(tokens);
+  initialTokensRef.current = tokens;
+  const fontKey = `${tokens['--font-pair'] || ''}|${tokens['--font-heading'] || ''}|${tokens['--font-body'] || ''}`;
   const srcdoc = useMemo(() => {
-    const tokensCss = Object.entries(tokens)
-      .map(([k, v]) => `${k}: ${v};`)
-      .join(' ');
+    const tokensCss = formatTokensCss(initialTokensRef.current);
     const safeHtml = sanitizePreviewHtml(html);
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://cdn.tailwindcss.com"></script>
 <script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>
-${buildFontsHeadTags(tokens)}
+${buildFontsHeadTags(initialTokensRef.current)}
 <style>
-:root { ${tokensCss} --kf-tap-hl: 4f46e5; }
+:root { ${tokensCss} --kf-tap-hl: #4f46e5; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; min-height: 100%; }
 body[data-kf-mode="annotate"] *, body[data-kf-mode="direct-edit"] * { cursor: crosshair !important; }
@@ -83,7 +84,7 @@ body[data-kf-mode="annotate"] [data-uid]:hover, body[data-kf-mode="direct-edit"]
 ${safeHtml}
 ${CANVAS_BRIDGE}
 </body></html>`;
-  }, [html, tokens]);
+  }, [html, fontKey]);
 
   useEffect(() => {
     setReady(false);
@@ -94,7 +95,7 @@ ${CANVAS_BRIDGE}
   // Listen to messages from iframe bridge
   useEffect(() => {
     const handler = (ev: MessageEvent) => {
-      if (ev.source && ev.source !== iframeRef.current?.contentWindow) return;
+      if (ev.source !== iframeRef.current?.contentWindow) return;
       const msg = ev.data as BridgeToHost & { type: string };
       if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('KF_')) return;
       if (msg.type === 'KF_READY') setReady(true);
@@ -211,8 +212,19 @@ ${CANVAS_BRIDGE}
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        tag === 'A' ||
+        target?.getAttribute('role') === 'button' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
       e.preventDefault();
       setSpaceDown(true);
     };

@@ -34,7 +34,7 @@ settingsRoutes.put('/router', requireRole('admin'), async (c) => {
     return c.json({ error: 'apiKey harus string' }, 400);
   }
   const apiKeyInput = typeof body.apiKey === 'string' ? body.apiKey : '';
-  const apiKey = apiKeyInput && apiKeyInput !== maskApiKey(current.apiKey) ? apiKeyInput : current.apiKey;
+  const hasNewApiKey = Boolean(apiKeyInput && apiKeyInput !== maskApiKey(current.apiKey));
   if (typeof body.baseUrl !== 'string') return c.json({ error: 'baseUrl required' }, 400);
   for (const role of JOB_MODEL_ROLES) {
     if (typeof body[role] !== 'string') return c.json({ error: `Missing ${role}` }, 400);
@@ -53,10 +53,13 @@ settingsRoutes.put('/router', requireRole('admin'), async (c) => {
   }
   const next: Partial<RouterConfig> = {
     baseUrl: body.baseUrl,
-    apiKey,
     maxTokens: body.maxTokens,
     temperature: body.temperature,
   };
+  // Omit apiKey unless caller supplied a new unmasked key so encrypted secret survives decrypt failures.
+  if (hasNewApiKey) {
+    next.apiKey = apiKeyInput;
+  }
   for (const role of JOB_MODEL_ROLES) next[role] = body[role] as string;
   next.visionModel = typeof body.visionModel === 'string' ? body.visionModel : current.visionModel;
   saveRouterConfig(next);
@@ -82,8 +85,7 @@ settingsRoutes.post('/router/test', requireRole('admin'), async (c) => {
     });
     return c.json({ ok: true, models, modelUsed: result.modelUsed, sample: result.content.slice(0, 100) });
   } catch (err) {
-    const status = err instanceof RouterError ? err.status : 0;
-    return c.json({ ok: false, error: String((err as Error).message || err) }, status === 0 ? 200 : 200);
+    return c.json({ ok: false, error: String((err as Error).message || err) });
   }
 });
 

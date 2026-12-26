@@ -84,21 +84,27 @@ export async function processSingleMcpRequest(
   client: McpApiClient,
   msg: JsonRpcRequest,
 ): Promise<JsonRpcResponse | null> {
-  if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') {
-    return rpcError(msg?.id ?? null, -32600, 'Invalid JSON-RPC request');
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string') {
+    return rpcError(null, -32600, 'Invalid JSON-RPC request');
+  }
+  if (msg.jsonrpc !== undefined && msg.jsonrpc !== '2.0') {
+    return rpcError(null, -32600, 'Invalid JSON-RPC version (expected "2.0")');
   }
   if (msg.id === null) {
     return rpcError(null, -32600, 'Invalid JSON-RPC request: id tidak boleh null');
+  }
+  if (msg.id !== undefined && typeof msg.id !== 'string' && (typeof msg.id !== 'number' || !Number.isFinite(msg.id))) {
+    return rpcError(null, -32600, 'Invalid JSON-RPC request: id harus string atau number');
   }
 
   const isNotification = msg.id === undefined;
   const id = msg.id ?? null;
   const method = msg.method;
-  const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
-
-  if (method.startsWith('notifications/')) {
-    return null;
+  if (msg.params !== undefined && (!msg.params || typeof msg.params !== 'object' || Array.isArray(msg.params))) {
+    return isNotification ? null : rpcError(id, -32602, 'Invalid params: expected object');
   }
+  const params = (msg.params || {}) as Record<string, unknown>;
+
   if (isNotification) {
     return null;
   }
@@ -149,8 +155,10 @@ export async function processSingleMcpRequest(
         if (!tool) {
           return isNotification ? null : rpcError(id, -32602, `Unknown tool: ${toolName}`);
         }
-        const rawArgs =
-          params.arguments && typeof params.arguments === 'object' ? (params.arguments as Record<string, unknown>) : {};
+        if (params.arguments !== undefined && (!params.arguments || typeof params.arguments !== 'object' || Array.isArray(params.arguments))) {
+          return isNotification ? null : rpcError(id, -32602, 'Invalid tool arguments: expected object');
+        }
+        const rawArgs = (params.arguments || {}) as Record<string, unknown>;
         try {
           const out = await tool.handler(client, rawArgs);
           return isNotification ? null : { jsonrpc: '2.0', id, result: formatToolResult(out, false) };
@@ -223,6 +231,9 @@ export async function processSingleMcpRequest(
         const name = typeof params.name === 'string' ? params.name : '';
         const prompt = registry.prompts.find((p) => p.name === name);
         if (!prompt) return rpcError(id, -32602, `Unknown prompt: ${name}`);
+        if (params.arguments !== undefined && (!params.arguments || typeof params.arguments !== 'object' || Array.isArray(params.arguments))) {
+          return rpcError(id, -32602, 'Invalid prompt arguments: expected object');
+        }
         const rawArgs: Record<string, string> = {};
         if (params.arguments && typeof params.arguments === 'object') {
           for (const [k, v] of Object.entries(params.arguments)) {
@@ -252,6 +263,7 @@ export async function processMcpPayload(
 ): Promise<JsonRpcResponse | JsonRpcResponse[] | null> {
   if (Array.isArray(payload)) {
     if (!payload.length) return rpcError(null, -32600, 'Invalid Request');
+    if (payload.length > 50) return rpcError(null, -32600, 'Batch terlalu besar (maks 50 request)');
     const out: JsonRpcResponse[] = [];
     for (const item of payload) {
       const res = await processSingleMcpRequest(registry, client, item as JsonRpcRequest);

@@ -13,7 +13,8 @@ import { isStr } from '../lib/validate.js';
 export const assetsRoutes = new Hono();
 assetsRoutes.use('*', requireAuth);
 
-export const UPLOADS_DIR = process.env.KF_UPLOADS_DIR || '/data/uploads';
+export const UPLOADS_DIR =
+  process.env.KF_UPLOADS_DIR || path.join(process.env.KF_DATA_DIR || '/data', 'uploads');
 
 // List project assets
 assetsRoutes.get('/:projectId', (c) => {
@@ -40,11 +41,12 @@ assetsRoutes.post('/:projectId', requireRole('admin', 'editor'), async (c) => {
   const usageNote = String(form.get('usage_note') || '').trim();
 
   const id = crypto.randomUUID();
-  const ext = path.extname(file.name) || mimeExt(file.type);
+  const ext = mimeExt(file.type);
   const filename = `${id.slice(0, 8)}-${sanitize(file.name.replace(/\.[^.]*$/, ''))}${ext}`;
-  const dir = path.join(UPLOADS_DIR, projectId);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, filename), Buffer.from(await file.arrayBuffer()));
+  const fp = safeAssetPath(projectId, filename);
+  if (!fp) return c.json({ error: 'Invalid project or file path' }, 400);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  fs.writeFileSync(fp, Buffer.from(await file.arrayBuffer()));
   db.insert(assets).values({
     id, projectId, filename, originalName: file.name, label, usageNote,
     mimeType: file.type, assetType: assetTypeRaw, sizeBytes: file.size, createdAt: nowMs(),
@@ -61,7 +63,8 @@ assetsRoutes.get('/:projectId/:id', (c) => {
   const ext = path.extname(asset.filename).toLowerCase();
   const immutable = ext === '.svg' ? false : true; // svg may be edited? keep simple
   c.header('Content-Type', asset.mimeType);
-  c.header('Cache-Control', immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Cache-Control', immutable ? 'private, max-age=31536000, immutable' : 'private, max-age=300');
   if (asset.mimeType === 'image/svg+xml') c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
   return c.body(fs.readFileSync(fp));
 });
@@ -91,11 +94,18 @@ assetsRoutes.delete('/:projectId/:id', requireRole('admin', 'editor'), (c) => {
   return c.json({ ok: true });
 });
 
-/** Resolve an asset path and reject anything escaping the uploads directory. */
+/** Resolve an asset path and strictly confine it to `<uploadsDir>/<projectId>/<basename>`. */
 export function safeAssetPath(projectId: string, filename: string): string | null {
+  if (!projectId || !filename) return null;
+  const normProj = projectId.replace(/\\/g, '/');
+  if (path.posix.basename(normProj) !== normProj || normProj === '.' || normProj === '..') return null;
+  const normFile = filename.replace(/\\/g, '/');
+  if (path.posix.basename(normFile) !== normFile || normFile === '.' || normFile === '..') return null;
   const root = path.resolve(UPLOADS_DIR);
-  const fp = path.resolve(root, projectId, filename);
-  return fp.startsWith(root + path.sep) ? fp : null;
+  const projectDir = path.resolve(root, normProj);
+  if (path.dirname(projectDir) !== root) return null;
+  const fp = path.resolve(projectDir, normFile);
+  return fp.startsWith(projectDir + path.sep) ? fp : null;
 }
 
 function sanitize(name: string): string {

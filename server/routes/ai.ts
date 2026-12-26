@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import archiver from 'archiver';
-import { db, nextSnapshotVersion, nowMs } from '../db/index.js';
+import { db, nextSnapshotVersion, nowMs, sqlite } from '../db/index.js';
 import { projects, screens, comments, assets, screenSnapshots, screenMessages } from '../db/schema.js';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { requireAuth, requireRole } from '../middleware/auth.js';
@@ -13,8 +13,9 @@ import { getRouterConfig } from '../services/settingsService.js';
 import { replaceElementByUid, replaceSharedPart, safeRepoPath, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
 import { cancelBatch, getBatch, startBatch } from '../services/batchRunner.js';
 import { buildSpecContext, screensDigestForSpec } from '../services/appSpec.js';
-import { APP_PRESETS } from '../../shared/appPresets.js';
+import { APP_PRESETS, isAppPresetId, resolveStackProfile } from '../../shared/appPresets.js';
 import { cleanupOldExports } from '../services/bootstrap.js';
+import { UPLOADS_DIR, safeAssetPath } from './assets.js';
 import type { ChatMessage } from '../services/routerClient.js';
 import {
   APPLY_COMMENTS_PROMPT,
@@ -34,14 +35,12 @@ import {
   VARIATIONS_PROMPT,
   VISION_TO_UI_PROMPT,
 } from '../services/aiPrompts.js';
-import type { JobType, PatchOp, CompiledFile, ScreenPlanItem } from '../../shared/types.js';
+import type { JobType, PatchOp, CompiledFile, ScreenPlanItem, FullstackStackConfig } from '../../shared/types.js';
 import { isStr } from '../lib/validate.js';
 
 export const aiRoutes = new Hono();
 aiRoutes.use('*', requireAuth);
 aiRoutes.post('*', requireRole('admin', 'editor'));
-
-const UPLOADS_DIR = process.env.KF_UPLOADS_DIR || '/data/uploads';
 
 function requireProject(id: string) {
   return db.select().from(projects).where(eq(projects.id, id)).get();
@@ -131,6 +130,23 @@ const BIG_OUTPUT = new Set<JobType>([
 
 const MULTI_OUTPUT = new Set<JobType>(['compile_code', 'generate_variations']);
 
+const ALLOWED_START_JOB_TYPES = new Set<JobType>([
+  'prd_questions',
+  'prd_generate',
+  'extract_plan',
+  'plan_screens',
+  'generate_screen',
+  'generate_state',
+  'generate_variations',
+  'apply_comments',
+  'autofix',
+  'chat_edit',
+  'compile_code',
+  'vision_to_ui',
+  'extract_app_spec',
+]);
+const VALID_COMPILE_STACKS = new Set(['html', 'react', 'vue', 'svelte']);
+
 // POST /api/ai/start — generic AI job launcher
 aiRoutes.post('/start', async (c) => {
   const body = await c.req
@@ -149,6 +165,9 @@ aiRoutes.post('/start', async (c) => {
     return c.json({ error: 'Invalid input' }, 400);
   }
   const jobType = body.jobType as JobType;
+  if (!ALLOWED_START_JOB_TYPES.has(jobType)) {
+    return c.json({ error: `Unknown jobType: ${jobType}` }, 400);
+  }
   const cfg = getRouterConfig();
   const model = pickModelForJob(jobType, cfg);
   if (!cfg.baseUrl?.trim() || (!model?.trim() && !cfg.fallbackModel?.trim())) {
@@ -285,6 +304,7 @@ aiRoutes.post('/start', async (c) => {
     case 'generate_state': {
       const screen = screenId ? db.select().from(screens).where(eq(screens.id, screenId)).get() : null;
       if (!screen) return c.json({ error: 'screenId required' }, 400);
+      if (projectId && screen.projectId !== projectId) return c.json({ error: 'screen tidak berada di project ini' }, 400);
       messages = [
         {
           role: 'user',
@@ -297,6 +317,7 @@ aiRoutes.post('/start', async (c) => {
       const project = projectId ? requireProject(projectId) : null;
       const screen = screenId ? db.select().from(screens).where(eq(screens.id, screenId)).get() : null;
       if (!project || !screen) return c.json({ error: 'projectId & screenId required' }, 400);
+      if (screen.projectId !== project.id) return c.json({ error: 'screen tidak berada di project ini' }, 400);
       messages = [
         {
           role: 'user',
@@ -316,6 +337,7 @@ aiRoutes.post('/start', async (c) => {
       const project = projectId ? requireProject(projectId) : null;
       const screen = screenId ? db.select().from(screens).where(eq(screens.id, screenId)).get() : null;
       if (!project || !screen) return c.json({ error: 'projectId & screenId required' }, 400);
+      if (screen.projectId !== project.id) return c.json({ error: 'screen tidak berada di project ini' }, 400);
       const requestedIds = Array.isArray(input.commentIds)
         ? (input.commentIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         : [];
@@ -337,6 +359,7 @@ aiRoutes.post('/start', async (c) => {
     case 'autofix': {
       const screen = screenId ? db.select().from(screens).where(eq(screens.id, screenId)).get() : null;
       if (!screen) return c.json({ error: 'screenId required' }, 400);
+      if (projectId && screen.projectId !== projectId) return c.json({ error: 'screen tidak berada di project ini' }, 400);
       const rawIssues = Array.isArray(input.issues) ? input.issues : parseJsonArray(screen.lintReportJson);
       const issues = rawIssues;
       if (!issues.length) return c.json({ error: 'No lint issues recorded' }, 400);
@@ -347,6 +370,7 @@ aiRoutes.post('/start', async (c) => {
       const project = projectId ? requireProject(projectId) : null;
       const screen = screenId ? db.select().from(screens).where(eq(screens.id, screenId)).get() : null;
       if (!project || !screen) return c.json({ error: 'projectId & screenId required' }, 400);
+      if (screen.projectId !== project.id) return c.json({ error: 'screen tidak berada di project ini' }, 400);
       const instruction = String(input.instruction || '').trim();
       if (!instruction) return c.json({ error: 'instruction required' }, 400);
       const history = db
@@ -390,7 +414,11 @@ aiRoutes.post('/start', async (c) => {
       if (!project) return c.json({ error: 'projectId required' }, 400);
       const screenRows = db.select().from(screens).where(eq(screens.projectId, project.id)).all();
       const manifest = db.select().from(assets).where(eq(assets.projectId, project.id)).all();
-      messages = [{ role: 'user', content: COMPILE_PROMPT(project, screenRows, manifest, input.stack || project.targetStack) }];
+      const compileStack =
+        typeof input.stack === 'string' && VALID_COMPILE_STACKS.has(input.stack)
+          ? input.stack
+          : project.targetStack;
+      messages = [{ role: 'user', content: COMPILE_PROMPT(project, screenRows, manifest, compileStack) }];
       break;
     }
     case 'vision_to_ui': {
@@ -415,8 +443,8 @@ aiRoutes.post('/start', async (c) => {
         if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(asset.mimeType)) {
           return c.json({ error: 'Vision requires raster image asset (PNG/JPEG/WebP/GIF)' }, 400);
         }
-        const fp = path.join(UPLOADS_DIR, project.id, asset.filename);
-        if (!fs.existsSync(fp)) return c.json({ error: 'Asset file missing on disk' }, 400);
+        const fp = safeAssetPath(project.id, asset.filename);
+        if (!fp || !fs.existsSync(fp)) return c.json({ error: 'Asset file missing on disk' }, 400);
         const stat = fs.statSync(fp);
         if (stat.size > 8 * 1024 * 1024) return c.json({ error: 'Asset image exceeds 8MB limit' }, 400);
         const b64 = fs.readFileSync(fp).toString('base64');
@@ -521,13 +549,17 @@ aiRoutes.post('/apply-patches', async (c) => {
   if (!screen) return c.json({ error: 'screenId required' }, 404);
   const job = isStr(body.jobId) && body.jobId ? getJob(body.jobId) : null;
   if (!job || job.status !== 'completed' || !job.resultJson) return c.json({ error: 'Job not completed' }, 400);
+  if (job.jobType !== 'apply_comments' && job.jobType !== 'autofix') {
+    return c.json({ error: `Job type tidak sesuai: ${job.jobType}` }, 400);
+  }
   if ((job.screenId && job.screenId !== screen.id) || (job.projectId && job.projectId !== screen.projectId)) {
     return c.json({ error: 'Job ini milik screen/project lain' }, 400);
   }
 
   let result: { patches?: PatchOp[] };
   try {
-    result = extractJson(job.resultJson);
+    const parsed = extractJson<unknown>(job.resultJson);
+    result = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { patches?: PatchOp[] }) : {};
   } catch {
     return c.json({ error: 'Invalid AI JSON output' }, 500);
   }
@@ -539,7 +571,7 @@ aiRoutes.post('/apply-patches', async (c) => {
   const appliedDetails: { uid: string; html: string; sharedPart: string | null }[] = [];
 
   for (const op of ops) {
-    if (!op || typeof op !== 'object' || op.action !== 'replace_outer_html' || !op.target_uid) continue;
+    if (!op || typeof op !== 'object' || op.action !== 'replace_outer_html' || typeof op.target_uid !== 'string' || !op.target_uid) continue;
     if (typeof op.html !== 'string') continue;
     const safeOpHtml = sanitizeAiHtml(op.html);
     const res = replaceElementByUid(html, op.target_uid, safeOpHtml);
@@ -552,75 +584,77 @@ aiRoutes.post('/apply-patches', async (c) => {
     }
   }
 
-  if (body?.snapshot !== false && applied.length) {
-    db.insert(screenSnapshots)
-      .values({
-        id: crypto.randomUUID(),
-        screenId: screen.id,
-        versionNumber: nextSnapshotVersion(screen.id),
-        label: 'before AI patch',
-        htmlContent: screen.htmlContent,
-        statesJson: screen.statesJson,
-        createdAt: nowMs(),
-      })
-      .run();
-  }
-
-  db.update(screens).set({ htmlContent: html, updatedAt: nowMs() }).where(eq(screens.id, screen.id)).run();
-
   const globalSyncTargets: { uid: string; html: string; sharedPart: string | null }[] = [];
-  if (applied.length) {
-    const screenComments = db.select().from(comments).where(eq(comments.screenId, screen.id)).all();
-    for (const cm of screenComments) {
-      if (cm.status === 'open' && applied.includes(cm.targetUid)) {
-        db.update(comments).set({ status: 'resolved' }).where(eq(comments.id, cm.id)).run();
-        if (cm.applyGlobally) {
-          const detail = appliedDetails.find((d) => d.uid === cm.targetUid);
-          if (detail) globalSyncTargets.push(detail);
-        }
-      }
-    }
-  }
-
   let syncedScreens = 0;
-  if (globalSyncTargets.length) {
-    const siblings = db.select().from(screens).where(eq(screens.projectId, screen.projectId)).all();
-    for (const sib of siblings) {
-      if (sib.id === screen.id || !sib.htmlContent.trim()) continue;
-      let sibHtml = sib.htmlContent;
-      let changed = false;
-      for (const target of globalSyncTargets) {
-        if (target.sharedPart) {
-          const r = replaceSharedPart(sibHtml, target.sharedPart, target.html);
-          if (r.replaced) {
-            sibHtml = r.html;
-            changed = true;
-            continue;
+  sqlite.transaction(() => {
+    if (body?.snapshot !== false && applied.length) {
+      db.insert(screenSnapshots)
+        .values({
+          id: crypto.randomUUID(),
+          screenId: screen.id,
+          versionNumber: nextSnapshotVersion(screen.id),
+          label: 'before AI patch',
+          htmlContent: screen.htmlContent,
+          statesJson: screen.statesJson,
+          createdAt: nowMs(),
+        })
+        .run();
+    }
+
+    db.update(screens).set({ htmlContent: html, updatedAt: nowMs() }).where(eq(screens.id, screen.id)).run();
+
+    if (applied.length) {
+      const screenComments = db.select().from(comments).where(eq(comments.screenId, screen.id)).all();
+      for (const cm of screenComments) {
+        if (cm.status === 'open' && applied.includes(cm.targetUid)) {
+          db.update(comments).set({ status: 'resolved' }).where(eq(comments.id, cm.id)).run();
+          if (cm.applyGlobally) {
+            const detail = appliedDetails.find((d) => d.uid === cm.targetUid);
+            if (detail) globalSyncTargets.push(detail);
           }
         }
-        const fallback = replaceElementByUid(sibHtml, target.uid, target.html);
-        if (fallback.found) {
-          sibHtml = fallback.html;
-          changed = true;
-        }
-      }
-      if (changed) {
-        db.insert(screenSnapshots)
-          .values({
-            id: crypto.randomUUID(),
-            screenId: sib.id,
-            versionNumber: nextSnapshotVersion(sib.id),
-            label: 'global shared-part sync',
-            htmlContent: sib.htmlContent,
-            statesJson: sib.statesJson,
-            createdAt: nowMs(),
-          })
-          .run();
-        db.update(screens).set({ htmlContent: sibHtml, updatedAt: nowMs() }).where(eq(screens.id, sib.id)).run();
-        syncedScreens++;
       }
     }
-  }
+
+    if (globalSyncTargets.length) {
+      const siblings = db.select().from(screens).where(eq(screens.projectId, screen.projectId)).all();
+      for (const sib of siblings) {
+        if (sib.id === screen.id || !sib.htmlContent.trim()) continue;
+        let sibHtml = sib.htmlContent;
+        let changed = false;
+        for (const target of globalSyncTargets) {
+          if (target.sharedPart) {
+            const r = replaceSharedPart(sibHtml, target.sharedPart, target.html);
+            if (r.replaced) {
+              sibHtml = r.html;
+              changed = true;
+              continue;
+            }
+          }
+          const fallback = replaceElementByUid(sibHtml, target.uid, target.html);
+          if (fallback.found) {
+            sibHtml = fallback.html;
+            changed = true;
+          }
+        }
+        if (changed) {
+          db.insert(screenSnapshots)
+            .values({
+              id: crypto.randomUUID(),
+              screenId: sib.id,
+              versionNumber: nextSnapshotVersion(sib.id),
+              label: 'global shared-part sync',
+              htmlContent: sib.htmlContent,
+              statesJson: sib.statesJson,
+              createdAt: nowMs(),
+            })
+            .run();
+          db.update(screens).set({ htmlContent: sibHtml, updatedAt: nowMs() }).where(eq(screens.id, sib.id)).run();
+          syncedScreens++;
+        }
+      }
+    }
+  })();
 
   ensureProjectDna(screen.projectId);
   return c.json({ ok: true, applied, skipped, syncedScreens });
@@ -632,6 +666,9 @@ aiRoutes.post('/apply-chat', async (c) => {
     .json<{ projectId?: unknown; screenId?: unknown; jobId?: unknown; userPrompt?: unknown; fastMode?: unknown }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
+  if (body.projectId !== undefined && body.projectId !== null && !isStr(body.projectId)) {
+    return c.json({ error: 'Invalid projectId' }, 400);
+  }
   const screen = isStr(body.screenId) && body.screenId ? db.select().from(screens).where(eq(screens.id, body.screenId)).get() : null;
   if (!screen || (isStr(body.projectId) && body.projectId && screen.projectId !== body.projectId)) {
     return c.json({ error: 'screenId required' }, 404);
@@ -639,6 +676,9 @@ aiRoutes.post('/apply-chat', async (c) => {
   const job = isStr(body.jobId) && body.jobId ? getJob(body.jobId) : null;
   if (!job || job.status !== 'completed' || !job.resultJson) {
     return c.json({ error: 'Job not completed' }, 400);
+  }
+  if (job.jobType !== 'chat_edit') {
+    return c.json({ error: `Job type tidak sesuai: ${job.jobType}` }, 400);
   }
   if ((job.screenId && job.screenId !== screen.id) || (job.projectId && job.projectId !== screen.projectId)) {
     return c.json({ error: 'Job ini milik screen/project lain' }, 400);
@@ -652,7 +692,11 @@ aiRoutes.post('/apply-chat', async (c) => {
     new_screens?: { slug?: string; title?: string; description?: string; html?: string }[];
   };
   try {
-    parsed = extractJson(job.resultJson);
+    const raw = extractJson<unknown>(job.resultJson);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return c.json({ error: 'Invalid AI JSON output' }, 500);
+    }
+    parsed = raw as typeof parsed;
   } catch {
     return c.json({ error: 'Invalid AI JSON output' }, 500);
   }
@@ -664,7 +708,7 @@ aiRoutes.post('/apply-chat', async (c) => {
 
   if (Array.isArray(parsed.patches) && parsed.patches.length) {
     for (const op of parsed.patches) {
-      if (!op || typeof op !== 'object' || op.action !== 'replace_outer_html' || !op.target_uid) continue;
+      if (!op || typeof op !== 'object' || op.action !== 'replace_outer_html' || typeof op.target_uid !== 'string' || !op.target_uid) continue;
       if (typeof op.html !== 'string') continue;
       const safeOpHtml = sanitizeAiHtml(op.html);
       const res = replaceElementByUid(html, op.target_uid, safeOpHtml);
@@ -681,151 +725,150 @@ aiRoutes.post('/apply-chat', async (c) => {
     changed = true;
   }
 
-  if (changed && html !== screen.htmlContent) {
-    db.insert(screenSnapshots)
-      .values({
-        id: crypto.randomUUID(),
-        screenId: screen.id,
-        versionNumber: nextSnapshotVersion(screen.id),
-        label: 'before AI chat',
-        htmlContent: screen.htmlContent,
-        statesJson: screen.statesJson,
-        createdAt: nowMs(),
-      })
-      .run();
-    db.update(screens).set({ htmlContent: html, updatedAt: nowMs() }).where(eq(screens.id, screen.id)).run();
-  }
-
-  // Create any newly requested screens from chat response (with fallback to .screens / .pages keys)
+  const createdScreens: { id: string; slug: string; title: string; description: string; hasHtml: boolean }[] = [];
+  let batchStarted = false;
   const candidateNewScreens =
     Array.isArray(parsed.new_screens) && parsed.new_screens.length > 0
       ? parsed.new_screens
-      : extractScreenItems(parsed);
-  const createdScreens: { id: string; slug: string; title: string; description: string; hasHtml: boolean }[] = [];
-  let batchStarted = false;
+      : parsed.mode === 'add_screens'
+        ? extractScreenItems(parsed)
+        : [];
+  const ts = nowMs();
+  const reply = typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : 'Desain berhasil diperbarui.';
 
-  if (candidateNewScreens.length > 0) {
-    const existingRows = db
-      .select()
-      .from(screens)
-      .where(eq(screens.projectId, screen.projectId))
-      .orderBy(asc(screens.orderIndex))
-      .all();
-    const usedSlugs = new Set(existingRows.map((s) => s.slug));
-    let nextOrder = existingRows.length;
-
-    for (const rawEntry of candidateNewScreens.slice(0, 12)) {
-      const rawTitle = String(rawEntry?.title || '').trim();
-      const rawSlug = String(rawEntry?.slug || '').trim();
-      if (!rawTitle && !rawSlug) continue;
-
-      const baseSlug =
-        (rawSlug || rawTitle)
-          .toLowerCase()
-          .replace(/[^a-z0-9-]+/g, '-')
-          .replace(/^-+|-+$/g, '') || `screen-${nextOrder + 1}`;
-      let uniqueSlug = baseSlug;
-      let suffix = 2;
-      while (usedSlugs.has(uniqueSlug)) {
-        uniqueSlug = `${baseSlug}-${suffix++}`;
-      }
-      usedSlugs.add(uniqueSlug);
-
-      const finalTitle = rawTitle || uniqueSlug;
-      const finalDesc = String(rawEntry?.description || '').trim();
-      const safeNewHtml = typeof rawEntry?.html === 'string' && rawEntry.html.trim() ? sanitizeAiHtml(rawEntry.html.trim()) : '';
-      const newId = crypto.randomUUID();
-
-      db.insert(screens)
+  sqlite.transaction(() => {
+    if (changed && html !== screen.htmlContent) {
+      db.insert(screenSnapshots)
         .values({
-          id: newId,
-          projectId: screen.projectId,
-          slug: uniqueSlug,
-          title: finalTitle,
-          description: finalDesc || null,
-          orderIndex: nextOrder++,
-          htmlContent: safeNewHtml,
+          id: crypto.randomUUID(),
+          screenId: screen.id,
+          versionNumber: nextSnapshotVersion(screen.id),
+          label: 'before AI chat',
+          htmlContent: screen.htmlContent,
+          statesJson: screen.statesJson,
           createdAt: nowMs(),
-          updatedAt: nowMs(),
         })
         .run();
-
-      createdScreens.push({
-        id: newId,
-        slug: uniqueSlug,
-        title: finalTitle,
-        description: finalDesc,
-        hasHtml: Boolean(safeNewHtml.trim()),
-      });
+      db.update(screens).set({ htmlContent: html, updatedAt: nowMs() }).where(eq(screens.id, screen.id)).run();
     }
 
-    if (createdScreens.length > 0) {
-      const project = requireProject(screen.projectId);
-      if (project) {
-        let sitemap: ScreenPlanItem[] = [];
-        try {
-          sitemap = JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[];
-        } catch {
-          sitemap = [];
+    if (candidateNewScreens.length > 0) {
+      const existingRows = db
+        .select()
+        .from(screens)
+        .where(eq(screens.projectId, screen.projectId))
+        .orderBy(asc(screens.orderIndex))
+        .all();
+      const usedSlugs = new Set(existingRows.map((s) => s.slug));
+      let nextOrder = existingRows.reduce((max, s) => Math.max(max, s.orderIndex ?? -1), -1) + 1;
+
+      for (const rawEntry of candidateNewScreens.slice(0, 12)) {
+        const rawTitle = String(rawEntry?.title || '').trim();
+        const rawSlug = String(rawEntry?.slug || '').trim();
+        if (!rawTitle && !rawSlug) continue;
+
+        const baseSlug =
+          (rawSlug || rawTitle)
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-+|-+$/g, '') || `screen-${nextOrder + 1}`;
+        let uniqueSlug = baseSlug;
+        let suffix = 2;
+        while (usedSlugs.has(uniqueSlug)) {
+          uniqueSlug = `${baseSlug}-${suffix++}`;
         }
-        const inSitemap = new Set(sitemap.map((s) => s.slug));
-        if (!sitemap.length) {
-          for (const s of existingRows) {
-            if (!inSitemap.has(s.slug)) {
-              sitemap.push({ slug: s.slug, title: s.title, description: s.description || '' });
-              inSitemap.add(s.slug);
+        usedSlugs.add(uniqueSlug);
+
+        const finalTitle = rawTitle || uniqueSlug;
+        const finalDesc = String(rawEntry?.description || '').trim();
+        const safeNewHtml = typeof rawEntry?.html === 'string' && rawEntry.html.trim() ? sanitizeAiHtml(rawEntry.html.trim()) : '';
+        const newId = crypto.randomUUID();
+
+        db.insert(screens)
+          .values({
+            id: newId,
+            projectId: screen.projectId,
+            slug: uniqueSlug,
+            title: finalTitle,
+            description: finalDesc || null,
+            orderIndex: nextOrder++,
+            htmlContent: safeNewHtml,
+            createdAt: nowMs(),
+            updatedAt: nowMs(),
+          })
+          .run();
+
+        createdScreens.push({
+          id: newId,
+          slug: uniqueSlug,
+          title: finalTitle,
+          description: finalDesc,
+          hasHtml: Boolean(safeNewHtml.trim()),
+        });
+      }
+
+      if (createdScreens.length > 0) {
+        const project = requireProject(screen.projectId);
+        if (project) {
+          const sitemap = parseSitemap(project.sitemapJson);
+          const inSitemap = new Set(sitemap.map((s) => s.slug));
+          if (!sitemap.length) {
+            for (const s of existingRows) {
+              if (!inSitemap.has(s.slug)) {
+                sitemap.push({ slug: s.slug, title: s.title, description: s.description || '' });
+                inSitemap.add(s.slug);
+              }
             }
           }
-        }
-        for (const cs of createdScreens) {
-          if (!inSitemap.has(cs.slug)) {
-            sitemap.push({ slug: cs.slug, title: cs.title, description: cs.description });
-            inSitemap.add(cs.slug);
+          for (const cs of createdScreens) {
+            if (!inSitemap.has(cs.slug)) {
+              sitemap.push({ slug: cs.slug, title: cs.title, description: cs.description });
+              inSitemap.add(cs.slug);
+            }
           }
+          db.update(projects)
+            .set({ sitemapJson: JSON.stringify(sitemap), updatedAt: nowMs() })
+            .where(eq(projects.id, project.id))
+            .run();
         }
-        db.update(projects)
-          .set({ sitemapJson: JSON.stringify(sitemap), updatedAt: nowMs() })
-          .where(eq(projects.id, project.id))
-          .run();
-      }
-
-      if (createdScreens.some((s) => !s.hasHtml) && getBatch(screen.projectId)?.status !== 'running') {
-        startBatch(screen.projectId, { fastMode: Boolean(body?.fastMode) });
-        batchStarted = true;
       }
     }
-  }
 
-  if ((changed && html.trim()) || createdScreens.some((s) => s.hasHtml)) {
-    ensureProjectDna(screen.projectId);
-  }
-
-  const ts = nowMs();
-  if (typeof body.userPrompt === 'string' && body.userPrompt.trim()) {
+    if (typeof body.userPrompt === 'string' && body.userPrompt.trim()) {
+      db.insert(screenMessages)
+        .values({
+          id: crypto.randomUUID(),
+          projectId: screen.projectId,
+          screenId: screen.id,
+          role: 'user',
+          content: body.userPrompt.trim(),
+          jobId: job.id,
+          createdAt: ts,
+        })
+        .run();
+    }
     db.insert(screenMessages)
       .values({
         id: crypto.randomUUID(),
         projectId: screen.projectId,
         screenId: screen.id,
-        role: 'user',
-        content: body.userPrompt.trim(),
+        role: 'assistant',
+        content: reply,
         jobId: job.id,
-        createdAt: ts,
+        createdAt: ts + 1,
       })
       .run();
+  })();
+
+  const pendingSlugs = createdScreens.filter((s) => !s.hasHtml).map((s) => s.slug);
+  if (pendingSlugs.length > 0 && getBatch(screen.projectId)?.status !== 'running') {
+    startBatch(screen.projectId, { fastMode: Boolean(body?.fastMode), targetSlugs: pendingSlugs });
+    batchStarted = true;
   }
-  const reply = typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : 'Desain berhasil diperbarui.';
-  db.insert(screenMessages)
-    .values({
-      id: crypto.randomUUID(),
-      projectId: screen.projectId,
-      screenId: screen.id,
-      role: 'assistant',
-      content: reply,
-      jobId: job.id,
-      createdAt: ts + 1,
-    })
-    .run();
+
+  if ((changed && html.trim()) || createdScreens.some((s) => s.hasHtml)) {
+    ensureProjectDna(screen.projectId);
+  }
 
   return c.json({
     ok: true,
@@ -854,7 +897,7 @@ aiRoutes.post('/apply-screen-plan', async (c) => {
     }>()
     .catch(() => null);
 
-  const project = body?.projectId ? requireProject(body.projectId) : null;
+  const project = isStr(body?.projectId) && body.projectId ? requireProject(body.projectId) : null;
   if (!project) return c.json({ error: 'projectId required' }, 404);
 
   let rawList: RawPlannedScreen[] = [];
@@ -868,6 +911,9 @@ aiRoutes.post('/apply-screen-plan', async (c) => {
     const job = isStr(body?.jobId) && body.jobId ? getJob(body.jobId) : null;
     if (!job || job.status !== 'completed' || !job.resultJson || (job.projectId && job.projectId !== project.id)) {
       return c.json({ error: 'Job not completed' }, 400);
+    }
+    if (job.jobType !== 'plan_screens') {
+      return c.json({ error: `Job type tidak sesuai: ${job.jobType}` }, 400);
     }
     let parsed: Record<string, unknown>;
     try {
@@ -897,62 +943,59 @@ aiRoutes.post('/apply-screen-plan', async (c) => {
     .orderBy(asc(screens.orderIndex))
     .all();
   const usedSlugs = new Set(existingRows.map((s) => s.slug));
-  let nextOrder = existingRows.length;
+  let nextOrder = existingRows.reduce((max, s) => Math.max(max, s.orderIndex ?? -1), -1) + 1;
 
   const createdScreens: { id: string; slug: string; title: string; description: string }[] = [];
-  for (const rawEntry of rawList.slice(0, 10)) {
-    const rawTitle = String(rawEntry?.title || '').trim();
-    const rawSlug = String(rawEntry?.slug || '').trim();
-    if (!rawTitle && !rawSlug) continue;
+  sqlite.transaction(() => {
+    for (const rawEntry of rawList.slice(0, 10)) {
+      const rawTitle = String(rawEntry?.title || '').trim();
+      const rawSlug = String(rawEntry?.slug || '').trim();
+      if (!rawTitle && !rawSlug) continue;
 
-    const baseSlug =
-      (rawSlug || rawTitle)
-        .toLowerCase()
-        .replace(/[^a-z0-9-]+/g, '-')
-        .replace(/^-+|-+$/g, '') || `screen-${nextOrder + 1}`;
-    let uniqueSlug = baseSlug;
-    let suffix = 2;
-    while (usedSlugs.has(uniqueSlug)) {
-      uniqueSlug = `${baseSlug}-${suffix++}`;
-    }
-    usedSlugs.add(uniqueSlug);
+      const baseSlug =
+        (rawSlug || rawTitle)
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || `screen-${nextOrder + 1}`;
+      let uniqueSlug = baseSlug;
+      let suffix = 2;
+      while (usedSlugs.has(uniqueSlug)) {
+        uniqueSlug = `${baseSlug}-${suffix++}`;
+      }
+      usedSlugs.add(uniqueSlug);
 
-    const finalTitle = rawTitle || uniqueSlug;
-    const finalDesc = String(rawEntry?.description || '').trim();
-    const newId = crypto.randomUUID();
+      const finalTitle = rawTitle || uniqueSlug;
+      const finalDesc = String(rawEntry?.description || '').trim();
+      const newId = crypto.randomUUID();
 
-    db.insert(screens)
-      .values({
+      db.insert(screens)
+        .values({
+          id: newId,
+          projectId: project.id,
+          slug: uniqueSlug,
+          title: finalTitle,
+          description: finalDesc || null,
+          orderIndex: nextOrder++,
+          htmlContent: '',
+          createdAt: nowMs(),
+          updatedAt: nowMs(),
+        })
+        .run();
+
+      createdScreens.push({
         id: newId,
-        projectId: project.id,
         slug: uniqueSlug,
         title: finalTitle,
-        description: finalDesc || null,
-        orderIndex: nextOrder++,
-        htmlContent: '',
-        createdAt: nowMs(),
-        updatedAt: nowMs(),
-      })
-      .run();
-
-    createdScreens.push({
-      id: newId,
-      slug: uniqueSlug,
-      title: finalTitle,
-      description: finalDesc,
-    });
-  }
+        description: finalDesc,
+      });
+    }
+  })();
 
   if (!createdScreens.length) {
     return c.json({ error: 'AI tidak menghasilkan daftar screen baru. Coba perjelas prompt Anda.' }, 400);
   }
 
-  let sitemap: ScreenPlanItem[] = [];
-  try {
-    sitemap = JSON.parse(project.sitemapJson || '[]') as ScreenPlanItem[];
-  } catch {
-    sitemap = [];
-  }
+  const sitemap = parseSitemap(project.sitemapJson);
   const inSitemap = new Set(sitemap.map((s) => s.slug));
   if (!sitemap.length) {
     for (const s of existingRows) {
@@ -1050,35 +1093,71 @@ aiRoutes.post('/batch/:projectId/cancel', (c) => {
 // POST /api/ai/export-zip — build zip from completed compile_code / build_app job + physical uploaded assets
 aiRoutes.post('/export-zip', async (c) => {
   const body = await c.req.json<{ jobId?: string }>().catch(() => null);
-  const job = body?.jobId ? getJob(body.jobId) : null;
+  const job = isStr(body?.jobId) && body.jobId ? getJob(body.jobId) : null;
   if (!job || job.status !== 'completed' || !job.resultJson) return c.json({ error: 'Job not completed' }, 400);
-  let result: { files?: CompiledFile[]; preset?: string };
+  if (job.jobType !== 'compile_code' && job.jobType !== 'build_app') {
+    return c.json({ error: `Job type tidak sesuai: ${job.jobType}` }, 400);
+  }
+  let result: { files?: unknown[]; preset?: string };
   try {
-    result = extractJson(job.resultJson);
+    const raw = extractJson<unknown>(job.resultJson);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return c.json({ error: 'Invalid AI JSON output' }, 500);
+    }
+    result = raw as { files?: unknown[]; preset?: string };
   } catch {
     return c.json({ error: 'Invalid AI JSON output' }, 500);
   }
-  const files = (result.files || [])
+  const files = (Array.isArray(result.files) ? result.files : [])
+    .filter((f): f is { path?: unknown; content?: unknown } => Boolean(f && typeof f === 'object'))
     .map((f) => ({ path: safeRepoPath(f.path), content: f.content }))
     .filter((f): f is CompiledFile => Boolean(f.path) && typeof f.content === 'string');
   if (!files.length) return c.json({ error: 'No files in result' }, 400);
 
   const project = job.projectId ? requireProject(job.projectId) : null;
   const projectAssets = project ? db.select().from(assets).where(eq(assets.projectId, project.id)).all() : [];
-  const assetDir = result.preset
-    ? result.preset === 'html-supabase'
-      ? 'assets'
-      : 'public/assets'
-    : project?.targetStack === 'html'
-      ? 'assets'
-      : project?.targetStack === 'svelte'
-        ? 'static/assets'
-        : 'public/assets';
+  let assetDir = 'public/assets';
+  if (result.preset) {
+    let customCfg: Partial<FullstackStackConfig> = {};
+    if (project?.appConfigJson) {
+      try {
+        const parsedCfg = JSON.parse(project.appConfigJson);
+        if (parsedCfg && typeof parsedCfg === 'object' && !Array.isArray(parsedCfg)) {
+          customCfg = parsedCfg as Partial<FullstackStackConfig>;
+        }
+      } catch {
+        customCfg = {};
+      }
+    }
+    const presetId = isAppPresetId(result.preset)
+      ? result.preset
+      : isAppPresetId(project?.appStackPreset)
+        ? project.appStackPreset
+        : 'react-hono-pg';
+    const profile = resolveStackProfile(customCfg, presetId);
+    const hasFrontendDir = files.some((f) => f.path.startsWith('frontend/'));
+    if (profile.ecosystem === 'supabase' || profile.ecosystem === 'ci3') {
+      assetDir = 'assets';
+    } else if (hasFrontendDir || profile.ownership.client.includes('frontend/')) {
+      assetDir = 'frontend/public/assets';
+    } else if (files.some((f) => f.path.startsWith('static/'))) {
+      assetDir = 'static/assets';
+    } else {
+      assetDir = 'public/assets';
+    }
+  } else {
+    assetDir =
+      project?.targetStack === 'html'
+        ? 'assets'
+        : project?.targetStack === 'svelte'
+          ? 'static/assets'
+          : 'public/assets';
+  }
 
-  const safeName = (project?.name || 'kanvasforge')
+  const safeName = ((project?.name || 'kanvasforge')
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'kanvasforge';
+    .replace(/^-+|-+$/g, '') || 'kanvasforge').slice(0, 64);
   const exportId = crypto.randomUUID().slice(0, 8);
   const exportDir = process.env.KF_EXPORT_DIR || path.join(process.env.KF_DATA_DIR || '/data', 'exports');
   cleanupOldExports();
@@ -1086,31 +1165,44 @@ aiRoutes.post('/export-zip', async (c) => {
   const zipPath = path.join(exportDir, `${safeName}-${exportId}.zip`);
 
   let packedAssets = 0;
-  await new Promise<void>((resolve, reject) => {
-    const archive = archiver('zip', { zlib: { level: 9 } });
-    const out = fs.createWriteStream(zipPath);
-    archive.pipe(out);
-    for (const f of files) {
-      archive.append(f.content, { name: f.path });
-    }
-    if (project) {
-      const assetsRoot = path.resolve(UPLOADS_DIR, project.id);
-      for (const a of projectAssets) {
-        const rawName = String(a.filename || '').replace(/\\/g, '/');
-        const baseName = path.posix.basename(rawName);
-        if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
-        const fp = path.resolve(assetsRoot, rawName);
-        if (!fp.startsWith(assetsRoot + path.sep)) continue;
-        if (fs.existsSync(fp)) {
-          archive.file(fp, { name: `${assetDir}/${baseName}` });
-          packedAssets++;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const archive = archiver('zip', { zlib: { level: 9 } });
+      const out = fs.createWriteStream(zipPath);
+      archive.pipe(out);
+      for (const f of files) {
+        archive.append(f.content, { name: f.path });
+      }
+      if (project) {
+        const uploadsRoot = path.resolve(UPLOADS_DIR);
+        const assetsRoot = path.resolve(uploadsRoot, project.id);
+        if (path.dirname(assetsRoot) === uploadsRoot) {
+          for (const a of projectAssets) {
+            const rawName = String(a.filename || '').replace(/\\/g, '/');
+            const baseName = path.posix.basename(rawName);
+            if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
+            const fp = path.resolve(assetsRoot, rawName);
+            if (!fp.startsWith(assetsRoot + path.sep)) continue;
+            if (fs.existsSync(fp)) {
+              archive.file(fp, { name: `${assetDir}/${baseName}` });
+              packedAssets++;
+            }
+          }
         }
       }
+      out.on('close', () => resolve());
+      out.on('error', reject);
+      archive.on('error', reject);
+      archive.finalize();
+    });
+  } catch (err) {
+    try {
+      fs.unlinkSync(zipPath);
+    } catch {
+      /* */
     }
-    out.on('close', () => resolve());
-    archive.on('error', reject);
-    archive.finalize();
-  });
+    throw err;
+  }
 
   return c.json({ ok: true, url: `/api/ai/export/${safeName}-${exportId}.zip`, fileCount: files.length + packedAssets });
 });

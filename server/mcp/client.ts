@@ -1,9 +1,7 @@
-import { INTERNAL_LOOPBACK_HEADER } from '../middleware/auth.js';
+import { INTERNAL_ACTOR_HEADER, INTERNAL_LOOPBACK_HEADER } from '../middleware/auth.js';
 
 export interface AiJobRecord {
   id: string;
-  projectId: string | null;
-  screenId: string | null;
   jobType: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   modelUsed?: string | null;
@@ -15,8 +13,9 @@ export interface AiJobRecord {
 }
 
 export interface AppBuildStateRecord {
-  jobId: string | null;
+  jobId?: string | null;
   presetId: string;
+  currentStep?: string;
   status: 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   steps: { key: string; title: string; status: string; fileCount: number }[];
   fileCount: number;
@@ -32,7 +31,7 @@ export interface BatchStateRecord {
   total: number;
   completed: number;
   currentTitle: string;
-  steps: { screenId: string; slug: string; title: string; status: string; error?: string }[];
+  steps: { slug: string; title: string; status: string; error?: string }[];
 }
 
 export interface McpApiClient {
@@ -115,10 +114,12 @@ export function createLoopbackApiClient(
   appFetch: (req: Request) => Response | Promise<Response>,
   internalSecret: string,
   publicBaseUrl = '',
+  actorUserId?: string,
 ): McpApiClient {
   const request = async <T = unknown>(method: string, routePath: string, body?: unknown): Promise<T> => {
     const headers: Record<string, string> = {
       [INTERNAL_LOOPBACK_HEADER]: internalSecret,
+      ...(actorUserId ? { [INTERNAL_ACTOR_HEADER]: actorUserId } : {}),
     };
     const init: RequestInit = { method: method.toUpperCase(), headers };
     if (body !== undefined && method.toUpperCase() !== 'GET') {
@@ -147,22 +148,32 @@ export function createHttpApiClient(opts: {
 }): McpApiClient {
   const cleanBase = opts.baseUrl.replace(/\/+$/, '');
   let cookieHeader = '';
+  let loginPromise: Promise<void> | null = null;
 
   const ensureSession = async () => {
     if (opts.mcpToken || cookieHeader) return;
+    if (loginPromise) return loginPromise;
     if (!opts.username || !opts.password) {
       throw new Error('Set KF_MCP_TOKEN (disarankan) atau KF_USERNAME + KF_PASSWORD untuk mengakses server Kodingin.');
     }
-    const loginRes = await fetch(`${cleanBase}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: opts.username, password: opts.password }),
-    });
-    if (!loginRes.ok) {
-      throw new Error(`Login Kodingin gagal: ${await parseErrorMessage(loginRes)}`);
-    }
-    const rawCookie = loginRes.headers.get('set-cookie');
-    if (rawCookie) cookieHeader = rawCookie.split(';')[0];
+    loginPromise = (async () => {
+      try {
+        const loginRes = await fetch(`${cleanBase}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: opts.username, password: opts.password }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!loginRes.ok) {
+          throw new Error(`Login Kodingin gagal: ${await parseErrorMessage(loginRes)}`);
+        }
+        const rawCookie = loginRes.headers.get('set-cookie');
+        if (rawCookie) cookieHeader = rawCookie.split(';')[0];
+      } finally {
+        loginPromise = null;
+      }
+    })();
+    return loginPromise;
   };
 
   const request = async <T = unknown>(method: string, routePath: string, body?: unknown): Promise<T> => {
@@ -171,7 +182,7 @@ export function createHttpApiClient(opts: {
     if (opts.mcpToken) headers['Authorization'] = `Bearer ${opts.mcpToken}`;
     else if (cookieHeader) headers['Cookie'] = cookieHeader;
 
-    const init: RequestInit = { method: method.toUpperCase(), headers };
+    const init: RequestInit = { method: method.toUpperCase(), headers, signal: AbortSignal.timeout(30_000) };
     if (body !== undefined && method.toUpperCase() !== 'GET') {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
@@ -183,7 +194,7 @@ export function createHttpApiClient(opts: {
       cookieHeader = '';
       await ensureSession();
       if (cookieHeader) headers['Cookie'] = cookieHeader;
-      res = await fetch(`${cleanBase}${routePath}`, init);
+      res = await fetch(`${cleanBase}${routePath}`, { ...init, signal: AbortSignal.timeout(30_000) });
     }
     if (!res.ok) {
       throw new Error(await parseErrorMessage(res));

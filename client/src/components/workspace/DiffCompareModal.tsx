@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { X, History, SplitSquareHorizontal } from 'lucide-react';
 import type { SnapshotRow } from '../../lib/api';
-import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
+import { formatTokensCss, sanitizePreviewHtml } from '../../lib/sanitizeHtml';
 import { buildFontsHeadTags } from '../../../../shared/fonts';
 
 interface Props {
@@ -16,9 +16,7 @@ interface Props {
 }
 
 function buildDoc(html: string, tokens: Record<string, string>, darkPreview: boolean): string {
-  const tokensCss = Object.entries(tokens)
-    .map(([k, v]) => `${k}: ${v};`)
-    .join(' ');
+  const tokensCss = formatTokensCss(tokens);
   const safe = sanitizePreviewHtml(html);
   return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>${buildFontsHeadTags(tokens)}<style>:root{${tokensCss}}html,body{margin:0;padding:0;}</style></head><body>${safe}</body></html>`;
 }
@@ -111,9 +109,13 @@ export default function DiffCompareModal({
             <button
               type="button"
               className="kf-btn-primary"
-              onClick={() => {
-                onRestore(snapshot.id);
-                onClose();
+              onClick={async () => {
+                try {
+                  await onRestore(snapshot.id);
+                  onClose();
+                } catch {
+                  /* error toasted by caller */
+                }
               }}
             >
               <History className="w-4 h-4" /> Pulihkan Versi v{snapshot.versionNumber}

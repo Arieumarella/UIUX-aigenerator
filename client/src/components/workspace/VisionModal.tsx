@@ -76,6 +76,7 @@ export default function VisionModal({ projectId, activeScreen, assets, onSuccess
   const [streamTok, setStreamTok] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const rasterAssets = assets.filter((a) => RASTER_MIME.has(a.mimeType));
 
@@ -104,9 +105,10 @@ export default function VisionModal({ projectId, activeScreen, assets, onSuccess
     }
   }, [title]);
 
-  // Direct Ctrl+V clipboard image paste support while modal is open
+  // Direct Ctrl+V clipboard image paste support while modal is open (ignored while busy)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      if (busy) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of Array.from(items)) {
@@ -122,7 +124,7 @@ export default function VisionModal({ projectId, activeScreen, assets, onSuccess
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [loadFile]);
+  }, [loadFile, busy]);
 
   const handleGenerate = async () => {
     if (!imageDataUrl && !selectedAssetId) {

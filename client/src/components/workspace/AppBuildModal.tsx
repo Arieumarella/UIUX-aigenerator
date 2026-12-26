@@ -10,7 +10,7 @@ import { presetToFullstackConfig, resolveBestPresetId } from '../../../../shared
 import type { FullstackStackConfig } from '../../../../shared/types';
 import FullstackStackPicker from '../FullstackStackPicker';
 import { buildAppPreviewPages, buildPreviewSrcDoc } from '../../lib/appPreview';
-import { waitForJob } from '../../lib/jobs';
+import { parseAiJson, waitForJob } from '../../lib/jobs';
 import { toast } from '../../lib/toast';
 
 type ModalTab = 'config' | 'files' | 'preview';
@@ -25,23 +25,20 @@ interface Props {
   onClose: () => void;
 }
 
-function parseAiJson(raw: string): unknown {
-  let text = raw.trim();
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fence) text = fence[1].trim();
-  const start = text.search(/[[{]/);
-  if (start > 0) text = text.slice(start);
-  const last = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
-  if (last !== -1) text = text.slice(0, last + 1);
-  return JSON.parse(text);
-}
-
 const VP_WIDTH: Record<PreviewViewport, number> = { desktop: 1280, tablet: 768, mobile: 390 };
 
 export default function AppBuildModal({ projectId, projectName, screens = [], tokens = {}, onClose }: Props) {
   const qc = useQueryClient();
   const hydrated = useRef(false);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    hydrated.current = false;
+    return () => {
+      analyzeAbortRef.current?.abort();
+    };
+  }, [projectId]);
 
   const { data: appState, refetch } = useQuery({
     queryKey: ['app-state', projectId],
@@ -134,8 +131,12 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
   const activeFile = generatedFiles.find((f) => f.path === selectedFilePath) || generatedFiles[0];
 
   useEffect(() => {
-    setEditingFile(false);
+    if (editingFile) return;
     setEditDraft(activeFile?.content || '');
+  }, [activeFile?.path, activeFile?.content, editingFile]);
+
+  useEffect(() => {
+    setEditingFile(false);
   }, [activeFile?.path]);
 
   const previewPages = useMemo(
@@ -155,7 +156,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
   // Handle clickable navigation inside the preview iframe
   useEffect(() => {
     const handler = (ev: MessageEvent) => {
-      if (ev.source && ev.source !== previewIframeRef.current?.contentWindow) return;
+      if (ev.source !== previewIframeRef.current?.contentWindow) return;
       const msg = ev.data as { type?: string; target?: string };
       if (!msg || msg.type !== 'KF_PREVIEW_NAV' || !msg.target) return;
       const clean = msg.target.replace(/^\/+/, '').split(/[?#]/)[0].toLowerCase();
@@ -174,8 +175,8 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
 
   const resolvedPreviewBody = useMemo(() => {
     if (!activePreviewPage) return '';
-    if (previewSource === 'code') return activePreviewPage.codeHtml || activePreviewPage.canvasHtml || '';
-    if (previewSource === 'canvas') return activePreviewPage.canvasHtml || activePreviewPage.codeHtml || '';
+    if (previewSource === 'code') return activePreviewPage.codeHtml || '';
+    if (previewSource === 'canvas') return activePreviewPage.canvasHtml || '';
     // auto: prefer codeHtml when available after build, fallback to canvasHtml
     return activePreviewPage.codeHtml || activePreviewPage.canvasHtml || '';
   }, [activePreviewPage, previewSource]);
@@ -186,6 +187,9 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
   );
 
   const analyze = async () => {
+    analyzeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    analyzeAbortRef.current = ctrl;
     setAnalyzing(true);
     setAnalyzeStatus('Menyimpan konfigurasi stack…');
     try {
@@ -193,15 +197,19 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
         appStackPreset: presetId,
         appConfigJson: JSON.stringify(fsConfig),
       });
+      if (ctrl.signal.aborted) return;
       setAnalyzeStatus('Menyiapkan analisis…');
       const res = await api.post<{ jobId: string }>('/api/ai/start', {
         jobType: 'extract_app_spec',
         projectId,
         input: {},
       });
+      if (ctrl.signal.aborted) return;
       const job = await waitForJob(res.jobId, {
+        signal: ctrl.signal,
         onText: (t) => setAnalyzeStatus(`Membaca desain… ${t.length.toLocaleString('id-ID')} karakter`),
       });
+      if (ctrl.signal.aborted) return;
       if (job.status !== 'completed' || !job.resultJson) {
         throw new Error(job.errorMessage || 'Analisis aplikasi gagal');
       }
@@ -212,14 +220,18 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
       // Persist analyzed spec so refresh/build uses the same spec
       await api.put(`/api/app/${projectId}/spec`, { spec: normalized.spec });
       qc.invalidateQueries({ queryKey: ['app-state', projectId] });
+      qc.invalidateQueries({ queryKey: ['project', projectId] });
+      qc.invalidateQueries({ queryKey: ['projects'] });
       toast.success(
         `${normalized.spec.entities.length} entitas · ${normalized.spec.endpoints.length} endpoint · ${normalized.spec.pages.length} halaman`,
       );
     } catch (e) {
-      toast.error(`Analisis gagal: ${(e as Error).message}`);
+      if ((e as Error).name !== 'AbortError') toast.error(`Analisis gagal: ${(e as Error).message}`);
     } finally {
-      setAnalyzing(false);
-      setAnalyzeStatus('');
+      if (analyzeAbortRef.current === ctrl) {
+        setAnalyzing(false);
+        setAnalyzeStatus('');
+      }
     }
   };
 
@@ -232,6 +244,8 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
     try {
       await api.post(`/api/app/${projectId}/build`, { presetId, spec: parsedSpec, appConfig: fsConfig });
       await refetch();
+      qc.invalidateQueries({ queryKey: ['project', projectId] });
+      qc.invalidateQueries({ queryKey: ['projects'] });
       setTab('files');
       toast.info('Build aplikasi berjalan di server');
     } catch (e) {
@@ -572,7 +586,11 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={fixWarnings}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            fixWarnings();
+                          }}
                           className="kf-btn-outline !py-0.5 !px-2 !text-[10px] !text-amber-700 dark:!text-amber-400"
                         >
                           <Wand2 className="w-3 h-3" /> Perbaiki dengan AI

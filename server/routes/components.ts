@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import crypto from 'node:crypto';
 import { eq, desc } from 'drizzle-orm';
 import { db, nowMs } from '../db/index.js';
-import { components } from '../db/schema.js';
+import { components, projects } from '../db/schema.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { sanitizeAiHtml } from '../services/htmlDom.js';
 import { isStr, str } from '../lib/validate.js';
@@ -24,12 +24,16 @@ componentsRoutes.post('/', requireRole('admin', 'editor'), async (c) => {
   if (!name) return c.json({ error: 'Nama komponen wajib diisi' }, 400);
   if (!html) return c.json({ error: 'HTML komponen kosong' }, 400);
 
+  const projectId = isStr(body?.projectId) && body.projectId ? body.projectId : null;
+  if (projectId && !db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).get()) {
+    return c.json({ error: 'Project tidak ditemukan' }, 404);
+  }
   const user = c.get('user');
   const id = crypto.randomUUID();
   db.insert(components)
     .values({
       id,
-      projectId: isStr(body?.projectId) && body.projectId ? body.projectId : null,
+      projectId,
       name: name.slice(0, 80),
       category: (str(body?.category) || 'section').slice(0, 40),
       htmlContent: sanitizeAiHtml(html),

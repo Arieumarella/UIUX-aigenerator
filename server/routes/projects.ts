@@ -15,6 +15,7 @@ import { cancelRetheme, getRetheme, startRetheme } from '../services/rethemeRunn
 import { isAppPresetId } from '../../shared/appPresets.js';
 import type { Platform, ProjectType, TargetStack } from '../../shared/types.js';
 import { isStr, isStrArray, jsonField, str } from '../lib/validate.js';
+import { UPLOADS_DIR, safeAssetPath } from './assets.js';
 
 export const projectsRoutes = new Hono();
 projectsRoutes.use('*', requireAuth);
@@ -22,7 +23,6 @@ projectsRoutes.use('*', requireAuth);
 const VALID_PLATFORMS: Platform[] = ['web', 'mobile', 'desktop', 'responsive'];
 const VALID_STACKS: TargetStack[] = ['html', 'react', 'vue', 'svelte'];
 const VALID_PROJECT_TYPES: ProjectType[] = ['uiux', 'fullstack'];
-const UPLOADS_DIR = process.env.KF_UPLOADS_DIR || '/data/uploads';
 
 // ---- Projects CRUD ----
 projectsRoutes.get('/', (c) => {
@@ -192,9 +192,10 @@ projectsRoutes.put('/:id', requireRole('admin', 'editor'), async (c) => {
       try {
         const parsed = JSON.parse(body.appSpecJson);
         const { spec, errors } = normalizeAppSpec(parsed, {
-          presetId: project.appStackPreset,
-          appName: project.name,
-          description: project.description || '',
+          presetId: (patch.appStackPreset as string) || project.appStackPreset,
+          appName: (patch.name as string) || project.name,
+          description:
+            patch.description !== undefined ? String(patch.description || '') : project.description || '',
         });
         if (!spec) return c.json({ error: errors.join('; ') || 'Invalid appSpecJson' }, 400);
         patch.appSpecJson = JSON.stringify(spec);
@@ -214,7 +215,11 @@ projectsRoutes.delete('/:id', requireRole('admin', 'editor'), (c) => {
   if (!project) return c.json({ error: 'Not found' }, 404);
   db.delete(projects).where(eq(projects.id, id)).run();
   try {
-    fs.rmSync(path.join(UPLOADS_DIR, id), { recursive: true, force: true });
+    const uploadsRoot = path.resolve(UPLOADS_DIR);
+    const projectDir = path.resolve(uploadsRoot, id);
+    if (path.dirname(projectDir) === uploadsRoot) {
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
   } catch {
     /* */
   }
@@ -228,93 +233,109 @@ projectsRoutes.post('/:id/duplicate', requireRole('admin', 'editor'), (c) => {
 
   const newProjectId = crypto.randomUUID();
   const ts = nowMs();
-
-  db.insert(projects)
-    .values({
-      id: newProjectId,
-      name: `${project.name} (Copy)`,
-      description: project.description,
-      platform: project.platform,
-      targetStack: project.targetStack,
-      stylePreset: project.stylePreset,
-      prdMarkdown: project.prdMarkdown,
-      designTokensJson: project.designTokensJson,
-      sitemapJson: project.sitemapJson,
-      sharedLayout: project.sharedLayout,
-      projectDnaHtml: project.projectDnaHtml,
-      disabledSkillIdsJson: project.disabledSkillIdsJson,
-      projectType: project.projectType,
-      appStackPreset: project.appStackPreset,
-      appConfigJson: project.appConfigJson,
-      appSpecJson: project.appSpecJson,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-    .run();
-
   const srcAssets = db.select().from(assets).where(eq(assets.projectId, sourceId)).all();
-  const assetRewrites: [string, string][] = [];
-  if (srcAssets.length) {
-    const srcDir = path.join(UPLOADS_DIR, sourceId);
-    const dstDir = path.join(UPLOADS_DIR, newProjectId);
-    fs.mkdirSync(dstDir, { recursive: true });
-    for (const a of srcAssets) {
-      const newAssetId = crypto.randomUUID();
-      const srcPath = path.join(srcDir, a.filename);
-      const dstPath = path.join(dstDir, a.filename);
-      if (fs.existsSync(srcPath)) {
-        fs.copyFileSync(srcPath, dstPath);
+  const srcScreens = listScreens(sourceId);
+  const dstDir = path.join(UPLOADS_DIR, newProjectId);
+  let createdDstDir = false;
+
+  try {
+    const assetCopies: { a: (typeof srcAssets)[number]; newAssetId: string }[] = srcAssets.map((a) => ({
+      a,
+      newAssetId: crypto.randomUUID(),
+    }));
+    if (assetCopies.length) {
+      fs.mkdirSync(dstDir, { recursive: true });
+      createdDstDir = true;
+      for (const { a } of assetCopies) {
+        const srcPath = safeAssetPath(sourceId, a.filename);
+        const dstPath = safeAssetPath(newProjectId, a.filename);
+        if (srcPath && dstPath && fs.existsSync(srcPath)) {
+          fs.copyFileSync(srcPath, dstPath);
+        }
       }
-      db.insert(assets)
+    }
+
+    const assetRewrites: [string, string][] = assetCopies.map(({ a, newAssetId }) => [
+      `/api/assets/${sourceId}/${a.id}`,
+      `/api/assets/${newProjectId}/${newAssetId}`,
+    ]);
+    const rewriteUrls = (input: string) => {
+      let out = input;
+      for (const [oldUrl, newUrl] of assetRewrites) {
+        out = out.split(oldUrl).join(newUrl);
+      }
+      return out;
+    };
+
+    sqlite.transaction(() => {
+      db.insert(projects)
         .values({
-          id: newAssetId,
-          projectId: newProjectId,
-          filename: a.filename,
-          originalName: a.originalName,
-          label: a.label,
-          usageNote: a.usageNote,
-          mimeType: a.mimeType,
-          assetType: a.assetType,
-          sizeBytes: a.sizeBytes,
+          id: newProjectId,
+          name: `${project.name} (Copy)`,
+          description: project.description,
+          platform: project.platform,
+          targetStack: project.targetStack,
+          stylePreset: project.stylePreset,
+          prdMarkdown: project.prdMarkdown,
+          designTokensJson: project.designTokensJson,
+          sitemapJson: project.sitemapJson,
+          sharedLayout: project.sharedLayout,
+          projectDnaHtml: assetRewrites.length && project.projectDnaHtml ? rewriteUrls(project.projectDnaHtml) : project.projectDnaHtml,
+          disabledSkillIdsJson: project.disabledSkillIdsJson,
+          projectType: project.projectType,
+          appStackPreset: project.appStackPreset,
+          appConfigJson: project.appConfigJson,
+          appSpecJson: project.appSpecJson,
           createdAt: ts,
+          updatedAt: ts,
         })
         .run();
-      assetRewrites.push([`/api/assets/${sourceId}/${a.id}`, `/api/assets/${newProjectId}/${newAssetId}`]);
+
+      for (const { a, newAssetId } of assetCopies) {
+        db.insert(assets)
+          .values({
+            id: newAssetId,
+            projectId: newProjectId,
+            filename: a.filename,
+            originalName: a.originalName,
+            label: a.label,
+            usageNote: a.usageNote,
+            mimeType: a.mimeType,
+            assetType: a.assetType,
+            sizeBytes: a.sizeBytes,
+            createdAt: ts,
+          })
+          .run();
+      }
+
+      for (const s of srcScreens) {
+        db.insert(screens)
+          .values({
+            id: crypto.randomUUID(),
+            projectId: newProjectId,
+            slug: s.slug,
+            title: s.title,
+            description: s.description,
+            orderIndex: s.orderIndex,
+            htmlContent: rewriteUrls(s.htmlContent),
+            statesJson: rewriteUrls(s.statesJson),
+            isDnaSource: s.isDnaSource,
+            lintReportJson: s.lintReportJson,
+            createdAt: ts,
+            updatedAt: ts,
+          })
+          .run();
+      }
+    })();
+  } catch (err) {
+    if (createdDstDir) {
+      try {
+        fs.rmSync(dstDir, { recursive: true, force: true });
+      } catch {
+        /* ignore cleanup error */
+      }
     }
-  }
-
-  const rewriteUrls = (input: string) => {
-    let out = input;
-    for (const [oldUrl, newUrl] of assetRewrites) {
-      out = out.split(oldUrl).join(newUrl);
-    }
-    return out;
-  };
-
-  if (assetRewrites.length && project.projectDnaHtml) {
-    db.update(projects)
-      .set({ projectDnaHtml: rewriteUrls(project.projectDnaHtml) })
-      .where(eq(projects.id, newProjectId))
-      .run();
-  }
-
-  for (const s of listScreens(sourceId)) {
-    db.insert(screens)
-      .values({
-        id: crypto.randomUUID(),
-        projectId: newProjectId,
-        slug: s.slug,
-        title: s.title,
-        description: s.description,
-        orderIndex: s.orderIndex,
-        htmlContent: rewriteUrls(s.htmlContent),
-        statesJson: rewriteUrls(s.statesJson),
-        isDnaSource: s.isDnaSource,
-        lintReportJson: s.lintReportJson,
-        createdAt: ts,
-        updatedAt: ts,
-      })
-      .run();
+    throw err;
   }
 
   return c.json({ ok: true, id: newProjectId });
@@ -342,7 +363,11 @@ projectsRoutes.post('/:id/screens', requireRole('admin', 'editor'), async (c) =>
     .json<{ slug?: unknown; title?: unknown; description?: unknown; htmlContent?: unknown }>()
     .catch(() => null);
   if (body !== null && (typeof body !== 'object' || Array.isArray(body))) return c.json({ error: 'Invalid body' }, 400);
-  const slug = str(body?.slug).toLowerCase().replace(/[^a-z0-9-]/g, '-') || `screen-${Date.now()}`;
+  const slug =
+    str(body?.slug)
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `screen-${Date.now()}`;
   const title = str(body?.title) || slug;
   if (!slug) return c.json({ error: 'Slug required' }, 400);
   const existing = db
@@ -423,7 +448,10 @@ projectsRoutes.put('/:id/screens/:screenId', requireRole('admin', 'editor'), asy
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Invalid body' }, 400);
   const patch: Record<string, unknown> = { updatedAt: nowMs() };
-  if (str(body.title)) patch.title = str(body.title);
+  if (body.title !== undefined) {
+    if (!isStr(body.title)) return c.json({ error: 'Invalid title' }, 400);
+    if (str(body.title)) patch.title = str(body.title);
+  }
   if (body.description !== undefined) {
     if (body.description !== null && !isStr(body.description)) return c.json({ error: 'Invalid description' }, 400);
     patch.description = isStr(body.description) ? body.description : null;
@@ -443,22 +471,24 @@ projectsRoutes.put('/:id/screens/:screenId', requireRole('admin', 'editor'), asy
     const safeHtml = sanitizeAiHtml(body.htmlContent);
     if (safeHtml !== screen.htmlContent) {
       patch.htmlContent = safeHtml;
-      if (screen.htmlContent && str(body.snapshotLabel)) {
-        db.insert(screenSnapshots)
-          .values({
-            id: crypto.randomUUID(),
-            screenId,
-            versionNumber: nextSnapshotVersion(screenId),
-            label: str(body.snapshotLabel),
-            htmlContent: screen.htmlContent,
-            statesJson: screen.statesJson,
-            createdAt: nowMs(),
-          })
-          .run();
-      }
     }
   }
-  db.update(screens).set(patch).where(eq(screens.id, screenId)).run();
+  sqlite.transaction(() => {
+    if (typeof patch.htmlContent === 'string' && screen.htmlContent && str(body.snapshotLabel)) {
+      db.insert(screenSnapshots)
+        .values({
+          id: crypto.randomUUID(),
+          screenId,
+          versionNumber: nextSnapshotVersion(screenId),
+          label: str(body.snapshotLabel),
+          htmlContent: screen.htmlContent,
+          statesJson: screen.statesJson,
+          createdAt: nowMs(),
+        })
+        .run();
+    }
+    db.update(screens).set(patch).where(eq(screens.id, screenId)).run();
+  })();
   if (typeof patch.htmlContent === 'string' && patch.htmlContent.trim()) {
     ensureProjectDna(projectId);
   }
@@ -599,40 +629,42 @@ projectsRoutes.post('/:id/screens/:screenId/patch-element', requireRole('admin',
   const patched = replaceElementByUid(screen.htmlContent, targetUid, safeElementHtml);
   if (!patched.found) return c.json({ error: `Element data-uid="${targetUid}" not found` }, 404);
 
-  db.insert(screenSnapshots)
-    .values({
-      id: crypto.randomUUID(),
-      screenId,
-      versionNumber: nextSnapshotVersion(screenId),
-      label: `direct edit: ${targetUid}`,
-      htmlContent: screen.htmlContent,
-      statesJson: screen.statesJson,
-      createdAt: nowMs(),
-    })
-    .run();
-  db.update(screens).set({ htmlContent: patched.html, updatedAt: nowMs() }).where(eq(screens.id, screenId)).run();
-
   let syncedScreens = 0;
-  if (body.applyGlobally && patched.sharedPart) {
-    for (const sib of listScreens(projectId)) {
-      if (sib.id === screenId || !sib.htmlContent.trim()) continue;
-      const sibRes = replaceSharedPart(sib.htmlContent, patched.sharedPart, safeElementHtml);
-      if (!sibRes.replaced) continue;
-      db.insert(screenSnapshots)
-        .values({
-          id: crypto.randomUUID(),
-          screenId: sib.id,
-          versionNumber: nextSnapshotVersion(sib.id),
-          label: `global direct edit: ${patched.sharedPart}`,
-          htmlContent: sib.htmlContent,
-          statesJson: sib.statesJson,
-          createdAt: nowMs(),
-        })
-        .run();
-      db.update(screens).set({ htmlContent: sibRes.html, updatedAt: nowMs() }).where(eq(screens.id, sib.id)).run();
-      syncedScreens++;
+  sqlite.transaction(() => {
+    db.insert(screenSnapshots)
+      .values({
+        id: crypto.randomUUID(),
+        screenId,
+        versionNumber: nextSnapshotVersion(screenId),
+        label: `direct edit: ${targetUid}`,
+        htmlContent: screen.htmlContent,
+        statesJson: screen.statesJson,
+        createdAt: nowMs(),
+      })
+      .run();
+    db.update(screens).set({ htmlContent: patched.html, updatedAt: nowMs() }).where(eq(screens.id, screenId)).run();
+
+    if (body.applyGlobally && patched.sharedPart) {
+      for (const sib of listScreens(projectId)) {
+        if (sib.id === screenId || !sib.htmlContent.trim()) continue;
+        const sibRes = replaceSharedPart(sib.htmlContent, patched.sharedPart, safeElementHtml);
+        if (!sibRes.replaced) continue;
+        db.insert(screenSnapshots)
+          .values({
+            id: crypto.randomUUID(),
+            screenId: sib.id,
+            versionNumber: nextSnapshotVersion(sib.id),
+            label: `global direct edit: ${patched.sharedPart}`,
+            htmlContent: sib.htmlContent,
+            statesJson: sib.statesJson,
+            createdAt: nowMs(),
+          })
+          .run();
+        db.update(screens).set({ htmlContent: sibRes.html, updatedAt: nowMs() }).where(eq(screens.id, sib.id)).run();
+        syncedScreens++;
+      }
     }
-  }
+  })();
 
   return c.json({ ok: true, syncedScreens });
 });
@@ -744,6 +776,30 @@ projectsRoutes.get('/:id/screens/:screenId/snapshots', (c) => {
   if (!screen || screen.projectId !== c.req.param('id')) return c.json({ error: 'Not found' }, 404);
   const rows = db.select().from(screenSnapshots).where(eq(screenSnapshots.screenId, screen.id)).all();
   return c.json(rows.reverse());
+});
+
+projectsRoutes.post('/:id/screens/:screenId/snapshots', requireRole('admin', 'editor'), async (c) => {
+  const screen = db.select().from(screens).where(eq(screens.id, c.req.param('screenId')!)).get();
+  if (!screen || screen.projectId !== c.req.param('id')!) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<{ label?: unknown }>().catch(() => null);
+  const label = (isStr(body?.label) && body.label.trim()) ? body.label.trim().slice(0, 120) : 'manual snapshot';
+  const id = crypto.randomUUID();
+  let versionNumber = 1;
+  sqlite.transaction(() => {
+    versionNumber = nextSnapshotVersion(screen.id);
+    db.insert(screenSnapshots)
+      .values({
+        id,
+        screenId: screen.id,
+        versionNumber,
+        label,
+        htmlContent: screen.htmlContent,
+        statesJson: screen.statesJson,
+        createdAt: nowMs(),
+      })
+      .run();
+  })();
+  return c.json({ ok: true, id, versionNumber, label });
 });
 
 projectsRoutes.post('/:id/screens/:screenId/snapshots/:snapId/restore', requireRole('admin', 'editor'), (c) => {

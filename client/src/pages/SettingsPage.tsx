@@ -462,7 +462,7 @@ export default function SettingsPage() {
       a.href = url;
       a.download = `Kodingin-backup-${new Date().toISOString().slice(0, 10)}.zip`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success('File backup ZIP berhasil diunduh');
     } catch (e) {
       toast.error((e as Error).message || 'Export backup gagal');
@@ -495,7 +495,7 @@ export default function SettingsPage() {
     }
     setSkillDrafts((d) => ({
       ...d,
-      [s.id]: d[s.id] || {
+      [s.id]: {
         name: s.name,
         content: s.content,
         taskScopes: s.taskScopes,
@@ -926,8 +926,12 @@ export default function SettingsPage() {
                           onChange={async (e) => {
                             const f = e.target.files?.[0];
                             if (f) {
-                              const txt = await f.text();
-                              setImportForm((prev) => ({ ...prev, markdown: txt }));
+                              try {
+                                const txt = await f.text();
+                                setImportForm((prev) => ({ ...prev, markdown: txt }));
+                              } catch (err) {
+                                toast.error(`Gagal membaca file: ${(err as Error).message}`);
+                              }
                             }
                             e.target.value = '';
                           }}
@@ -1612,7 +1616,7 @@ export default function SettingsPage() {
                       <span className="text-sm font-semibold text-fg">
                         {restoreBackup.isPending ? 'Memulihkan data…' : 'Pilih File Backup (.zip)'}
                       </span>
-                      <span className="text-xs text-fg-subtle">Hanya mendukung file ZIP yang berisi Kodingin-dump.json</span>
+                      <span className="text-xs text-fg-subtle">Hanya mendukung file ZIP yang berisi kanvasforge-dump.json</span>
                     </button>
 
                     {restoreResult && (

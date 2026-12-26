@@ -49,7 +49,7 @@ export function cleanupOldExports(maxAgeMs = 24 * 3600 * 1000) {
       const fp = path.join(exportDir, entry);
       try {
         const stat = fs.statSync(fp);
-        if (stat.isFile() && stat.mtimeMs < cutoff) {
+        if (stat.isFile() && (maxAgeMs <= 0 || stat.mtimeMs <= cutoff)) {
           fs.unlinkSync(fp);
         }
       } catch {
@@ -63,17 +63,23 @@ export function cleanupOldExports(maxAgeMs = 24 * 3600 * 1000) {
 
 const PRUNABLE_JOBS_WHERE = `
   status IN ('completed', 'failed', 'cancelled')
-  AND created_at < ?
-  AND NOT (
-    job_type = 'build_app'
-    AND status = 'completed'
-    AND id = (
-      SELECT j2.id FROM ai_jobs j2
-      WHERE j2.project_id IS ai_jobs.project_id
-        AND j2.job_type = 'build_app'
-        AND j2.status = 'completed'
-      ORDER BY j2.created_at DESC, j2.rowid DESC
-      LIMIT 1
+  AND (
+    (project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects))
+    OR (
+      created_at < ?
+      AND NOT (
+        job_type = 'build_app'
+        AND status = 'completed'
+        AND project_id IS NOT NULL
+        AND id = (
+          SELECT j2.id FROM ai_jobs j2
+          WHERE j2.project_id = ai_jobs.project_id
+            AND j2.job_type = 'build_app'
+            AND j2.status = 'completed'
+          ORDER BY j2.created_at DESC, j2.rowid DESC
+          LIMIT 1
+        )
+      )
     )
   )
 `;
@@ -136,10 +142,14 @@ export function getDbMaintenanceStats(keepDays = 30) {
     if (fs.existsSync(exportDir)) {
       for (const entry of fs.readdirSync(exportDir)) {
         if (!entry.endsWith('.zip')) continue;
-        const st = fs.statSync(path.join(exportDir, entry));
-        if (st.isFile()) {
-          exportZipCount += 1;
-          exportBytes += st.size;
+        try {
+          const st = fs.statSync(path.join(exportDir, entry));
+          if (st.isFile()) {
+            exportZipCount += 1;
+            exportBytes += st.size;
+          }
+        } catch {
+          // ignore file deleted concurrently
         }
       }
     }

@@ -84,6 +84,7 @@ export default function Dashboard() {
   const { data: routerCfg } = useQuery({
     queryKey: ['router-config'],
     queryFn: () => api.get<RouterConfigRow>('/api/settings/router'),
+    enabled: isAdmin,
   });
 
   const [wizardMode, setWizardMode] = useState<'quiz' | 'paste' | null>(null);
@@ -123,8 +124,13 @@ export default function Dashboard() {
   }, [projects, search, platformFilter]);
 
   const logout = async () => {
-    await api.post('/api/auth/logout');
-    window.location.replace('/');
+    try {
+      await api.post('/api/auth/logout');
+    } catch {
+      // redirect anyway so user is never trapped
+    } finally {
+      window.location.replace('/');
+    }
   };
 
   const openWizard = (mode: 'quiz' | 'paste', tpl: StarterTemplate | null = null) => {

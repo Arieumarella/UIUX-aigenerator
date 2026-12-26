@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import crypto from 'node:crypto';
 import { eq, asc } from 'drizzle-orm';
-import { db, nowMs } from '../db/index.js';
+import { db, nowMs, sqlite } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { hashPassword, invalidateUserSessions } from '../services/authService.js';
@@ -12,6 +12,7 @@ export const usersRoutes = new Hono();
 usersRoutes.use('*', requireAuth, requireRole('admin'));
 
 const VALID_ROLES = new Set<UserRole>(['admin', 'editor', 'viewer']);
+const MAX_PASSWORD_LEN = 256;
 
 usersRoutes.get('/', (c) => {
   const rows = db
@@ -37,19 +38,25 @@ usersRoutes.post('/', async (c) => {
 
   if (!username || username.length < 3) return c.json({ error: 'Username minimal 3 karakter' }, 400);
   if (password.length < 8) return c.json({ error: 'Password minimal 8 karakter' }, 400);
-  const existing = db.select().from(users).where(eq(users.username, username)).get();
-  if (existing) return c.json({ error: 'Username sudah dipakai' }, 409);
-
+  if (password.length > MAX_PASSWORD_LEN) return c.json({ error: 'Password maksimal 256 karakter' }, 400);
   const id = crypto.randomUUID();
-  db.insert(users)
-    .values({
-      id,
-      username,
-      passwordHash: hashPassword(password),
-      role,
-      createdAt: nowMs(),
-    })
-    .run();
+  try {
+    db.insert(users)
+      .values({
+        id,
+        username,
+        passwordHash: hashPassword(password),
+        role,
+        createdAt: nowMs(),
+      })
+      .run();
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'SQLITE_CONSTRAINT_UNIQUE' || /UNIQUE constraint/i.test(String(err))) {
+      return c.json({ error: 'Username sudah dipakai' }, 409);
+    }
+    throw err;
+  }
   return c.json({ ok: true, id, username, role });
 });
 
@@ -59,15 +66,23 @@ usersRoutes.put('/:id/role', async (c) => {
   if (!isStr(body?.role) || !VALID_ROLES.has(body.role as UserRole)) return c.json({ error: 'Role tidak valid' }, 400);
   const role = body.role as UserRole;
 
-  const target = db.select().from(users).where(eq(users.id, id)).get();
-  if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
-
-  if (target.role === 'admin' && role !== 'admin') {
-    const adminCount = db.select().from(users).where(eq(users.role, 'admin')).all().length;
-    if (adminCount <= 1) return c.json({ error: 'Tidak bisa menurunkan admin terakhir' }, 400);
-  }
-
-  db.update(users).set({ role }).where(eq(users.id, id)).run();
+  let errRes: { status: 400 | 404; error: string } | null = null;
+  sqlite.transaction(() => {
+    const target = db.select().from(users).where(eq(users.id, id)).get();
+    if (!target) {
+      errRes = { status: 404, error: 'User tidak ditemukan' };
+      return;
+    }
+    if (target.role === 'admin' && role !== 'admin') {
+      const adminCount = db.select().from(users).where(eq(users.role, 'admin')).all().length;
+      if (adminCount <= 1) {
+        errRes = { status: 400, error: 'Tidak bisa menurunkan admin terakhir' };
+        return;
+      }
+    }
+    db.update(users).set({ role }).where(eq(users.id, id)).run();
+  }).immediate();
+  if (errRes) return c.json({ error: (errRes as { error: string }).error }, (errRes as { status: 400 | 404 }).status);
   return c.json({ ok: true });
 });
 
@@ -76,6 +91,7 @@ usersRoutes.post('/:id/reset-password', async (c) => {
   const body = await c.req.json<{ newPassword?: unknown }>().catch(() => null);
   const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
   if (newPassword.length < 8) return c.json({ error: 'Password baru minimal 8 karakter' }, 400);
+  if (newPassword.length > MAX_PASSWORD_LEN) return c.json({ error: 'Password baru maksimal 256 karakter' }, 400);
   const target = db.select().from(users).where(eq(users.id, id)).get();
   if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
 
@@ -89,13 +105,22 @@ usersRoutes.delete('/:id', (c) => {
   const currentUser = c.get('user');
   if (currentUser.id === id) return c.json({ error: 'Tidak bisa menghapus akun sendiri' }, 400);
 
-  const target = db.select().from(users).where(eq(users.id, id)).get();
-  if (!target) return c.json({ error: 'User tidak ditemukan' }, 404);
-  if (target.role === 'admin') {
-    const adminCount = db.select().from(users).where(eq(users.role, 'admin')).all().length;
-    if (adminCount <= 1) return c.json({ error: 'Tidak bisa menghapus admin terakhir' }, 400);
-  }
-
-  db.delete(users).where(eq(users.id, id)).run();
+  let errRes: { status: 400 | 404; error: string } | null = null;
+  sqlite.transaction(() => {
+    const target = db.select().from(users).where(eq(users.id, id)).get();
+    if (!target) {
+      errRes = { status: 404, error: 'User tidak ditemukan' };
+      return;
+    }
+    if (target.role === 'admin') {
+      const adminCount = db.select().from(users).where(eq(users.role, 'admin')).all().length;
+      if (adminCount <= 1) {
+        errRes = { status: 400, error: 'Tidak bisa menghapus admin terakhir' };
+        return;
+      }
+    }
+    db.delete(users).where(eq(users.id, id)).run();
+  }).immediate();
+  if (errRes) return c.json({ error: (errRes as { error: string }).error }, (errRes as { status: 400 | 404 }).status);
   return c.json({ ok: true });
 });

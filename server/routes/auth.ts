@@ -14,6 +14,8 @@ export const authRoutes = new Hono();
 authRoutes.use('*', attachUser);
 
 const loginLimiter = rateLimit('login');
+const changePwLimiter = rateLimit('change-pw');
+const MAX_PASSWORD_LEN = 256;
 
 // Bootstrap status (public — tells client whether to show setup or login)
 authRoutes.get('/status', (c) => {
@@ -31,6 +33,7 @@ authRoutes.post('/setup', async (c) => {
   const password = typeof body?.password === 'string' ? body.password : '';
   if (!username || username.length < 3) return c.json({ error: 'Username min 3 chars' }, 400);
   if (password.length < 8) return c.json({ error: 'Password min 8 chars' }, 400);
+  if (password.length > MAX_PASSWORD_LEN) return c.json({ error: 'Password terlalu panjang (maks 256 karakter)' }, 400);
   const id = crypto.randomUUID();
   const passwordHash = hashPassword(password);
   let created = false;
@@ -56,10 +59,11 @@ authRoutes.post('/login', async (c) => {
   const username = str(body?.username);
   const password = typeof body?.password === 'string' ? body.password : '';
   const user = username ? db.select().from(users).where(eq(users.username, username)).get() : null;
-  if (!user || !verifyPassword(password, user.passwordHash)) {
+  if (!user || password.length > MAX_PASSWORD_LEN || !verifyPassword(password, user.passwordHash)) {
     loginLimiter.fail(c);
     return c.json({ error: 'Invalid username or password' }, 401);
   }
+  loginLimiter.reset(c);
   const token = createSession(user.id, clientIp(c), c.req.header('User-Agent'));
   setSessionCookie(c, token);
   return c.json({ ok: true, username: user.username });
@@ -77,17 +81,24 @@ authRoutes.get('/me', requireAuth, (c) => {
 });
 
 authRoutes.post('/change-password', requireAuth, async (c) => {
+  const blocked = changePwLimiter.check(c);
+  if (blocked) return blocked;
   const user = c.get('user');
   const body = await c.req.json<{ currentPassword?: unknown; newPassword?: unknown }>().catch(() => null);
   const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
   const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
   if (!currentPassword || !newPassword) return c.json({ error: 'Missing fields' }, 400);
   if (newPassword.length < 8) return c.json({ error: 'Password min 8 chars' }, 400);
+  if (currentPassword.length > MAX_PASSWORD_LEN || newPassword.length > MAX_PASSWORD_LEN) {
+    return c.json({ error: 'Password terlalu panjang (maks 256 karakter)' }, 400);
+  }
 
   const dbUser = db.select().from(users).where(eq(users.id, user.id)).get();
   if (!dbUser || !verifyPassword(currentPassword, dbUser.passwordHash)) {
+    changePwLimiter.fail(c);
     return c.json({ error: 'Current password salah' }, 401);
   }
+  changePwLimiter.reset(c);
 
   db.update(users).set({ passwordHash: hashPassword(newPassword) }).where(eq(users.id, user.id)).run();
   invalidateUserSessions(user.id, c.get('sessionToken'));

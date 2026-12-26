@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GripVertical, ExternalLink, ArrowRight, Unlink, Layers } from 'lucide-react';
 import type { ScreenRow } from '../../lib/api';
-import { sanitizePreviewHtml } from '../../lib/sanitizeHtml';
+import { formatTokensCss, sanitizePreviewHtml } from '../../lib/sanitizeHtml';
 import { buildFontsHeadTags } from '../../../../shared/fonts';
 
 interface Props {
@@ -35,9 +35,7 @@ function extractNavSlugsFromHtml(html: string): string[] {
 }
 
 function miniSrcdoc(html: string, tokens: Record<string, string>, darkPreview: boolean): string {
-  const tokensCss = Object.entries(tokens)
-    .map(([k, v]) => `${k}: ${v};`)
-    .join(' ');
+  const tokensCss = formatTokensCss(tokens);
   const safe = sanitizePreviewHtml(html);
   return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>${buildFontsHeadTags(tokens)}<style>:root{${tokensCss}}html,body{margin:0;padding:0;overflow:hidden;}</style></head><body>${safe}</body></html>`;
 }
@@ -209,6 +207,7 @@ export default function FlowMapBoard({
                 }}
                 draggable={canEdit}
                 onDragStart={() => setDragId(s.id)}
+                onDragEnd={() => setDragId(null)}
                 onDragOver={(e) => {
                   if (canEdit) e.preventDefault();
                 }}

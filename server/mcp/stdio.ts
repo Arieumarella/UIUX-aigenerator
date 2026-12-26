@@ -21,8 +21,17 @@ function createClientFromEnv(): McpApiClient {
   });
 }
 
+const MAX_STDIO_BUFFER_BYTES = 16 * 1024 * 1024;
+let useContentLengthFraming = false;
+
 function writeMessage(msg: unknown) {
-  process.stdout.write(`${JSON.stringify(msg)}\n`);
+  const payload = JSON.stringify(msg);
+  if (useContentLengthFraming) {
+    const byteLen = Buffer.byteLength(payload, 'utf8');
+    process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${payload}`);
+  } else {
+    process.stdout.write(`${payload}\n`);
+  }
 }
 
 async function handleRawPayload(client: McpApiClient, rawJson: string) {
@@ -61,26 +70,63 @@ async function main() {
   };
   let stdinEnded = false;
 
+  let discardingLine = false;
   process.stdin.on('data', (chunk: Buffer) => {
-    buf = Buffer.concat([buf, chunk]);
+    if (discardingLine) {
+      const nl = chunk.indexOf('\n');
+      if (nl === -1) return;
+      discardingLine = false;
+      chunk = chunk.subarray(nl + 1);
+      if (!chunk.length) return;
+    }
+    const maxBuf = MAX_STDIO_BUFFER_BYTES + 4096;
+    if (buf.length + chunk.length > maxBuf) {
+      const combined = Buffer.concat([buf, chunk]);
+      const nl = combined.indexOf('\n');
+      if (nl === -1) {
+        buf = Buffer.alloc(0);
+        discardingLine = true;
+      } else {
+        buf = combined.subarray(nl + 1);
+      }
+      writeMessage({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Message exceeds 16 MB limit' } });
+      if (!buf.length) return;
+    } else {
+      buf = Buffer.concat([buf, chunk]);
+    }
     while (buf.length > 0) {
-      // Auto-detect LSP Content-Length header framing as fallback
-      const headPreview = buf.subarray(0, Math.min(buf.length, 32)).toString('utf8');
-      if (/^content-length:/i.test(headPreview)) {
-        const sepIdx = buf.indexOf('\r\n\r\n');
-        const lfSepIdx = sepIdx === -1 ? buf.indexOf('\n\n') : sepIdx;
-        const sepLen = sepIdx !== -1 ? 4 : 2;
-        if (lfSepIdx === -1) break;
-        const headerStr = buf.subarray(0, lfSepIdx).toString('utf8');
-        const m = headerStr.match(/content-length:\s*(\d+)/i);
+      // Auto-detect LSP Content-Length header framing (including multi-header blocks)
+      const headPreview = buf.subarray(0, Math.min(buf.length, 64)).toString('utf8');
+      if (/^(?:content-length|content-type):/i.test(headPreview)) {
+        useContentLengthFraming = true;
+        const crlfIdx = buf.indexOf('\r\n\r\n');
+        const lfIdx = buf.indexOf('\n\n');
+        let sepIdx = -1;
+        let sepLen = 0;
+        if (crlfIdx !== -1 && (lfIdx === -1 || crlfIdx < lfIdx)) {
+          sepIdx = crlfIdx;
+          sepLen = 4;
+        } else if (lfIdx !== -1) {
+          sepIdx = lfIdx;
+          sepLen = 2;
+        }
+        if (sepIdx === -1) break;
+        const headerStr = buf.subarray(0, sepIdx).toString('utf8');
+        const m = headerStr.match(/^content-length:\s*(\d+)\s*$/im);
         if (!m) {
-          buf = buf.subarray(lfSepIdx + sepLen);
+          buf = buf.subarray(sepIdx + sepLen);
+          writeMessage({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Missing Content-Length header' } });
           continue;
         }
         const len = Number(m[1]);
-        if (buf.length < lfSepIdx + sepLen + len) break;
-        const body = buf.subarray(lfSepIdx + sepLen, lfSepIdx + sepLen + len).toString('utf8');
-        buf = buf.subarray(lfSepIdx + sepLen + len);
+        if (!Number.isSafeInteger(len) || len < 0 || len > MAX_STDIO_BUFFER_BYTES) {
+          buf = buf.subarray(sepIdx + sepLen);
+          writeMessage({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid Content-Length' } });
+          continue;
+        }
+        if (buf.length < sepIdx + sepLen + len) break;
+        const body = buf.subarray(sepIdx + sepLen, sepIdx + sepLen + len).toString('utf8');
+        buf = buf.subarray(sepIdx + sepLen + len);
         enqueue(body);
         continue;
       }

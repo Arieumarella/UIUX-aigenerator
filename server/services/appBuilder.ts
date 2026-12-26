@@ -173,7 +173,11 @@ export function cancelAppBuild(projectId: string): boolean {
   return false;
 }
 
-export function startAppBuild(projectId: string, presetId?: string): AppBuildState {
+export function startAppBuild(
+  projectId: string,
+  presetId?: string,
+  options?: { preserveCustomConfig?: boolean },
+): AppBuildState {
   const existing = builds.get(projectId);
   if (existing?.state.status === 'running') return existing.state;
 
@@ -198,24 +202,43 @@ export function startAppBuild(projectId: string, presetId?: string): AppBuildSta
     updatedAt: nowMs(),
   };
   const runtime: BuildRuntime = { state, files: new Map(), owners: new Map() };
-  const liveBuild = builds.get(projectId);
-  if (liveBuild?.state.status === 'running') throw new Error('Build aplikasi masih berjalan');
   builds.set(projectId, runtime);
 
   const ctrl = new AbortController();
   controllers.set(projectId, ctrl);
+  let hasCustomConfig = false;
+  if (options?.preserveCustomConfig) {
+    hasCustomConfig = true;
+  } else if (project.appConfigJson) {
+    try {
+      const parsed = JSON.parse(project.appConfigJson) as { mode?: string };
+      hasCustomConfig = parsed?.mode === 'custom';
+    } catch {
+      hasCustomConfig = false;
+    }
+  }
   const presetChanged = preset !== project.appStackPreset;
   db.update(projects)
     .set({
       appStackPreset: preset,
-      ...(presetChanged ? { appConfigJson: JSON.stringify(presetToFullstackConfig(preset)) } : {}),
+      ...(presetChanged && !hasCustomConfig ? { appConfigJson: JSON.stringify(presetToFullstackConfig(preset)) } : {}),
       updatedAt: nowMs(),
     })
     .where(eq(projects.id, projectId))
     .run();
 
-  queueMicrotask(() => runAppBuild(runtime, preset, [ ...STEPS ], ctrl.signal, ctrl));
+  queueMicrotask(() => runAppBuild(runtime, preset, [...STEPS], ctrl.signal, ctrl));
   return state;
+}
+
+function parseAppConfig(raw: string | null | undefined): Partial<FullstackStackConfig> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Partial<FullstackStackConfig>) : {};
+  } catch {
+    return {};
+  }
 }
 
 export function startAppStepRebuild(projectId: string, stepKey: AppStepKey): AppBuildState {
@@ -232,14 +255,7 @@ export function startAppStepRebuild(projectId: string, stepKey: AppStepKey): App
   }
 
   const preset = prev.preset;
-  let customCfg: Partial<FullstackStackConfig> = {};
-  if (project.appConfigJson) {
-    try {
-      customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
-    } catch {
-      customCfg = {};
-    }
-  }
+  const customCfg = parseAppConfig(project.appConfigJson);
   const profile = resolveStackProfile(customCfg, preset);
   const ownership = profile.ownership as Record<StepKey, string[]>;
   const targetStep = stepKey;
@@ -292,14 +308,7 @@ export function startAppWarningFix(projectId: string): AppBuildState {
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
   if (!project) throw new Error('Project tidak ditemukan');
 
-  let customCfg: Partial<FullstackStackConfig> = {};
-  if (project.appConfigJson) {
-    try {
-      customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
-    } catch {
-      customCfg = {};
-    }
-  }
+  const customCfg = parseAppConfig(project.appConfigJson);
   const preset = prev.preset;
   const profile = resolveStackProfile(customCfg, preset);
   const spec = readProjectSpec(projectId);
@@ -312,18 +321,15 @@ export function startAppWarningFix(projectId: string): AppBuildState {
     if (owner) owners.set(f.path, owner);
   }
 
+  const prevState = getAppBuild(projectId);
   const state: AppBuildState = {
     projectId,
     presetId: preset,
     status: 'running',
     currentStep: 'Memperbaiki warning dengan AI…',
-    steps: prev.warnings.length
-      ? (builds.get(projectId)?.state.steps ||
-          STEPS.map((key) => ({ key, title: STEP_TITLE[key], status: 'done', fileCount: 0 }))).map((s) => ({
-          ...s,
-          status: 'done' as const,
-        }))
-      : STEPS.map((key) => ({ key, title: STEP_TITLE[key], status: 'done', fileCount: 0 })),
+    steps: (prevState?.steps || STEPS.map((key) => ({ key, title: STEP_TITLE[key], status: 'done', fileCount: 0 }))).map(
+      (s) => ({ ...s, status: 'done' as const }),
+    ),
     fileCount: files.size,
     conflicts: prev.conflicts,
     warnings: [],
@@ -334,22 +340,47 @@ export function startAppWarningFix(projectId: string): AppBuildState {
 
   const ctrl = new AbortController();
   controllers.set(projectId, ctrl);
+  const missingAllowed = new Set<string>();
+  for (const w of prev.warnings) {
+    const reqMatch = w.match(/File wajib belum ada:\s*(\S+)/);
+    if (reqMatch) {
+      const safe = safeRepoPath(reqMatch[1]);
+      if (safe) missingAllowed.add(safe);
+    }
+    if (w.includes('.env.example belum ada')) missingAllowed.add('.env.example');
+  }
   queueMicrotask(async () => {
     try {
       const cfg = getRouterConfig();
       const jobType: JobType = 'compile_code';
       const fileList = [...files.keys()].join('\n');
-      // ponytail: kirim isi file dibatasi 14k char; jika build besar, naikkan budget / kirim per-file
-      const fileBodies = [...files.entries()]
-        .map(([p, content]) => `--- FILE: ${p} ---\n${content}`)
-        .join('\n\n')
-        .slice(0, 14000);
-      const { clean } = await runChatWithContinue(cfg, {
+      const warnText = prev.warnings.join('\n').toLowerCase();
+      const orderedEntries = [...files.entries()].sort(([a], [b]) => {
+        const aHit = warnText.includes(a.toLowerCase()) || a === '.env.example' || /(^|\/)(package\.json|composer\.json|go\.mod|cargo\.toml|requirements\.txt)$/i.test(a);
+        const bHit = warnText.includes(b.toLowerCase()) || b === '.env.example' || /(^|\/)(package\.json|composer\.json|go\.mod|cargo\.toml|requirements\.txt)$/i.test(b);
+        return Number(bHit) - Number(aHit);
+      });
+      const bodyChunks: string[] = [];
+      let used = 0;
+      const bodyBudget = 40000;
+      for (const [p, content] of orderedEntries) {
+        if (used >= bodyBudget) break;
+        const remain = bodyBudget - used;
+        const snippet = content.length > remain ? `${content.slice(0, remain)}\n// ...(truncated)` : content;
+        const block = `--- FILE: ${p} ---\n${snippet}`;
+        bodyChunks.push(block);
+        used += block.length;
+      }
+      const fileBodies = bodyChunks.join('\n\n');
+      const missingNote = missingAllowed.size
+        ? `Missing required files you MAY create: ${[...missingAllowed].join(', ')}`
+        : 'Do not create new paths; update existing files only.';
+      const { clean, result } = await runChatWithContinue(cfg, {
         model: pickModelForJob(jobType, cfg),
         messages: [
           {
             role: 'system',
-            content: `${composeSystemPrompt(jobType, projectId)}\n\nYou are now in WARNING-FIX mode. You receive validation warnings from a previous build plus the current file contents. Return ONLY the files that must change.`,
+            content: `${composeSystemPrompt(jobType, projectId)}\n\nYou are now in WARNING-FIX mode. You receive validation warnings from a previous build plus the current file contents. Return ONLY the files that must change or required files that are explicitly missing.`,
           },
           {
             role: 'user',
@@ -359,7 +390,7 @@ export function startAppWarningFix(projectId: string): AppBuildState {
               spec ? `Spec digest:\n${specDigest(spec, 2400)}` : '',
               `WARNINGS TO FIX:\n${prev.warnings.map((w) => `- ${w}`).join('\n')}`,
               `Current files:\n${fileList}\n\n${fileBodies}`,
-              'Return JSON: {"files":[{"path":"...","content":"full updated file content"}]} — only include files you changed. Do not create new paths; update existing files only.',
+              `Return JSON: {"files":[{"path":"...","content":"full updated file content"}]} — only include files you changed or explicitly missing required files. ${missingNote}`,
             ]
               .filter(Boolean)
               .join('\n\n'),
@@ -376,10 +407,18 @@ export function startAppWarningFix(projectId: string): AppBuildState {
       } catch {
         throw new Error('Output perbaikan warning bukan JSON valid (kemungkinan terpotong).');
       }
+      if (ctrl.signal.aborted || controllers.get(projectId) !== ctrl) {
+        state.status = 'cancelled';
+        state.currentStep = 'Dibatalkan';
+        state.updatedAt = nowMs();
+        return;
+      }
       const { files: patched, dropped } = parseFiles(parsed.files);
       let applied = 0;
       for (const f of patched) {
-        if (!files.has(f.path)) continue; // warning-fix hanya patch file yang sudah ada
+        const isExisting = files.has(f.path);
+        const isAllowedNew = !isExisting && missingAllowed.has(f.path) && files.size < MAX_FILES;
+        if (!isExisting && !isAllowedNew) continue;
         files.set(f.path, f.content);
         applied++;
       }
@@ -408,7 +447,9 @@ export function startAppWarningFix(projectId: string): AppBuildState {
             warnings: state.warnings,
             fileCount: compiled.length,
           }),
-          modelUsed: 'app-builder-warning-fix',
+          modelUsed: result.modelUsed || 'app-builder-warning-fix',
+          promptTokens: result.promptTokens,
+          completionTokens: result.completionTokens,
           createdAt: nowMs(),
           updatedAt: nowMs(),
         })
@@ -446,17 +487,21 @@ export function updateAppBuildFile(
   const prev = getAppBuildFiles(projectId);
   if (!prev) throw new Error('Belum ada hasil build untuk diedit');
 
-  const fileMap = new Map<string, string>(prev.files.map((f) => [f.path, f.content]));
-  fileMap.set(filePath, content);
-
-  let customCfg: Partial<FullstackStackConfig> = {};
-  if (project.appConfigJson) {
-    try {
-      customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
-    } catch {
-      customCfg = {};
-    }
+  const live = builds.get(projectId);
+  if (live?.state.status === 'running') {
+    throw new Error('Build aplikasi masih berjalan');
   }
+  const fileMap = new Map<string, string>(prev.files.map((f) => [f.path, f.content]));
+  if (!fileMap.has(filePath) && fileMap.size >= MAX_FILES) {
+    throw new Error(`Batas maksimum ${MAX_FILES} file tercapai`);
+  }
+  fileMap.set(filePath, content);
+  const totalChars = [...fileMap.values()].reduce((sum, v) => sum + v.length, 0);
+  if (totalChars > MAX_TOTAL_CHARS) {
+    throw new Error(`Ukuran total build melebihi batas aman (${MAX_TOTAL_CHARS.toLocaleString('id-ID')} karakter)`);
+  }
+
+  const customCfg = parseAppConfig(project.appConfigJson);
   const profile = resolveStackProfile(customCfg, prev.preset);
   const prevState = getAppBuild(projectId);
 
@@ -495,12 +540,12 @@ export function updateAppBuildFile(
       .where(eq(aiJobs.id, prev.jobId))
       .run();
   }
-  const live = builds.get(projectId);
-  if (live) {
-    live.files = fileMap;
-    live.state.fileCount = compiled.length;
-    live.state.warnings = payload.warnings;
-    live.state.updatedAt = nowMs();
+  const currentLive = builds.get(projectId);
+  if (currentLive && currentLive.state.status === 'completed') {
+    currentLive.files = fileMap;
+    currentLive.state.fileCount = compiled.length;
+    currentLive.state.warnings = payload.warnings;
+    currentLive.state.updatedAt = nowMs();
   }
 
   return { ok: true, path: filePath, fileCount: compiled.length, warnings: payload.warnings };
@@ -573,7 +618,7 @@ function mergeFiles(
   files: CompiledFile[],
 ): void {
   for (const file of files) {
-    if (runtime.files.size >= MAX_FILES) {
+    if (!runtime.files.has(file.path) && runtime.files.size >= MAX_FILES) {
       runtime.state.warnings.push(`Batas ${MAX_FILES} file tercapai, sisanya dilewati`);
       break;
     }
@@ -598,15 +643,25 @@ function summarizeFilesForPrompt(
   files: Map<string, string>,
   ownership: Record<StepKey, string[]>,
   stepKey: StepKey,
-  budget = 6000,
+  budget = 18000,
 ): string {
   const matched = [...files.entries()].filter(([p]) => isOwnedByStage(p, ownership, stepKey));
   if (!matched.length) return '(none)';
-  const chunks: string[] = [];
-  let used = 0;
-  for (const [filePath, content] of matched) {
+  // Prioritize contracts/schemas/models/routes over seed/helper data so drift is avoided.
+  const rank = (p: string) => {
+    const l = p.toLowerCase();
+    if (/seed/.test(l)) return 3;
+    if (/(schema|migration|model|route|handler|controller|types?|index|app)\b/.test(l)) return 0;
+    return 1;
+  };
+  const sorted = matched.sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
+  const indexHeader = `// FILES IN ${stepKey.toUpperCase()} (${sorted.length}): ${sorted.map(([p]) => p).join(', ')}`;
+  const chunks: string[] = [indexHeader];
+  let used = indexHeader.length;
+  const maxPerFile = Math.max(1500, Math.floor(budget / Math.min(sorted.length, 4)));
+  for (const [filePath, content] of sorted) {
     if (used >= budget) break;
-    const remain = budget - used;
+    const remain = Math.min(budget - used, maxPerFile);
     const body = content.length > remain ? `${content.slice(0, remain)}\n// ...(truncated)` : content;
     const block = `// FILE: ${filePath}\n${body}`;
     chunks.push(block);
@@ -616,12 +671,18 @@ function summarizeFilesForPrompt(
 }
 
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'Cargo.lock'];
+const IGNORED_META_ENV = new Set(['MODE', 'DEV', 'PROD', 'SSR', 'BASE_URL', 'NODE_ENV']);
 
 function envVarsUsed(files: Iterable<[string, string]>): Set<string> {
   const used = new Set<string>();
   for (const [filePath, content] of files) {
     if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(filePath)) {
-      for (const m of content.matchAll(/process\.env\.([A-Z][A-Z0-9_]+)/g)) used.add(m[1]);
+      for (const m of content.matchAll(/process\.env\.([A-Z][A-Z0-9_]+)/g)) {
+        if (!IGNORED_META_ENV.has(m[1])) used.add(m[1]);
+      }
+      for (const m of content.matchAll(/import\.meta\.env\.([A-Z][A-Z0-9_]+)/g)) {
+        if (!IGNORED_META_ENV.has(m[1])) used.add(m[1]);
+      }
     } else if (/\.php$/.test(filePath)) {
       for (const m of content.matchAll(/(?:getenv|env)\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\)/g)) used.add(m[1]);
       for (const m of content.matchAll(/\$_ENV\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g)) used.add(m[1]);
@@ -635,6 +696,30 @@ function envVarsUsed(files: Iterable<[string, string]>): Set<string> {
     }
   }
   return used;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function endpointPattern(rawPath: string): RegExp | null {
+  const clean = (`/${rawPath.trim().replace(/^\/+/, '')}`).replace(/\/+$/, '');
+  if (!clean || clean === '/') return null;
+  const rawParts = clean.split('/').slice(1);
+  const isParam = (seg: string) => /^(:|\{|<|\$)/.test(seg);
+  const parts = rawParts.map((seg) =>
+    isParam(seg) ? '(?::[\\w-]+|\\{[\\w-]+\\}|<[\\w:-]+>|\\$[\\w-]+|\\([^)]+\\))' : escapeRegExp(seg),
+  );
+  // Accept full path (e.g. /api/books/:id/reviews) with segment boundary.
+  // Only allow base-prefix fallback when the trailing segment(s) are purely parameters (e.g. /api/books/:id -> /api/books).
+  const full = `/${parts.join('/')}(?=['"\`\\s/?#),]|$)`;
+  const firstParamIdx = rawParts.findIndex(isParam);
+  const onlyTrailingParams = firstParamIdx > 0 && rawParts.slice(firstParamIdx).every(isParam);
+  if (onlyTrailingParams) {
+    const basePrefix = `/${rawParts.slice(0, firstParamIdx).map(escapeRegExp).join('/')}`;
+    return new RegExp(`(?:${full}|${basePrefix}(?=['"\`\\s/?#),]|$))`);
+  }
+  return new RegExp(full);
 }
 
 function endpointCoverage(
@@ -653,9 +738,16 @@ function endpointCoverage(
   if (!corpus) return [];
   const missing: string[] = [];
   for (const ep of endpoints) {
-    const literal = ep.path.split(':')[0].replace(/\/$/, '');
-    if (!literal) continue;
-    if (!corpus.includes(literal)) missing.push(`${ep.method} ${ep.path}`);
+    const pattern = endpointPattern(ep.path);
+    if (!pattern) continue;
+    if (!pattern.test(corpus)) {
+      // Also allow relative resource route (e.g. "/books" inside app.route('/api/books', ...))
+      const rel = ep.path.replace(/^\/api(?=\/)/, '');
+      const relPattern = rel !== ep.path ? endpointPattern(rel) : null;
+      if (!relPattern || !relPattern.test(corpus)) {
+        missing.push(`${ep.method} ${ep.path}`);
+      }
+    }
   }
   return missing;
 }
@@ -688,6 +780,23 @@ function validateFiles(runtime: BuildRuntime, profile: StackProfile, spec: AppSp
     } catch {
       warn(`${manifestName} bukan JSON valid`);
     }
+  }
+  for (const goMod of ['go.mod', 'backend/go.mod']) {
+    const raw = runtime.files.get(goMod);
+    if (raw && !/^\s*module\s+\S+/m.test(raw)) warn(`${goMod} tanpa deklarasi module`);
+  }
+  for (const cargo of ['Cargo.toml', 'backend/Cargo.toml']) {
+    const raw = runtime.files.get(cargo);
+    if (raw && !/^\s*\[package\]/m.test(raw)) warn(`${cargo} tanpa bagian [package]`);
+  }
+  for (const reqs of ['requirements.txt', 'backend/requirements.txt']) {
+    const raw = runtime.files.get(reqs);
+    if (!raw) continue;
+    const deps = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    if (!deps.length) warn(`${reqs} kosong tanpa dependency`);
   }
 
   // Env parity: every env variable read in backend/frontend code must be documented in .env.example.
@@ -724,7 +833,7 @@ function validateFiles(runtime: BuildRuntime, profile: StackProfile, spec: AppSp
   if (inlined) warn(`Data binary/base64 besar di ${inlined[0]}`);
 
   const secrets = bodies.find(([, content]) =>
-    /(sk-[a-z0-9]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i.test(content),
+    /(\bsk-[a-z0-9]{16,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i.test(content),
   );
   if (secrets) warn(`Kemungkinan kredensial ter-hardcode di ${secrets[0]}`);
 }
@@ -753,14 +862,7 @@ async function runAppBuild(
 
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
     const ctx = buildSpecContext(projectId);
-    let customCfg: Partial<FullstackStackConfig> = {};
-    if (project?.appConfigJson) {
-      try {
-        customCfg = JSON.parse(project.appConfigJson) as Partial<FullstackStackConfig>;
-      } catch {
-        customCfg = {};
-      }
-    }
+    const customCfg = parseAppConfig(project?.appConfigJson);
     const profile = resolveStackProfile(customCfg, presetId);
     const presetBlock = [
       `architecture: ${profile.architecture}`,
@@ -800,7 +902,7 @@ async function runAppBuild(
           projectName: project?.name || spec.appName,
         });
       } else if (step.key === 'api') {
-        const dbFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'db', 6000);
+        const dbFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'db', 18000);
         userPrompt = APP_API_PROMPT({
           presetId,
           presetBlock,
@@ -811,7 +913,7 @@ async function runAppBuild(
           projectName: project?.name || spec.appName,
         });
       } else if (step.key === 'client') {
-        const apiFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'api', 5000);
+        const apiFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'api', 18000);
         userPrompt = APP_CLIENT_PROMPT({
           presetId,
           presetBlock,

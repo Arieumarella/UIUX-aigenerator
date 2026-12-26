@@ -11,6 +11,7 @@ fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 const sqlite = new Database(DB_PATH);
 sqlite.pragma('journal_mode = WAL');
+sqlite.pragma('busy_timeout = 5000');
 sqlite.pragma('foreign_keys = ON');
 
 // Auto-migration (idempotent DDL)
@@ -86,6 +87,7 @@ CREATE TABLE IF NOT EXISTS components (
   created_by TEXT NOT NULL DEFAULT 'Admin', created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_screens_project ON screens(project_id, order_index);
 CREATE INDEX IF NOT EXISTS idx_jobs_project ON ai_jobs(project_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_build_lookup ON ai_jobs(job_type, status, project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_screen_messages_screen ON screen_messages(screen_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_components_created ON components(created_at);

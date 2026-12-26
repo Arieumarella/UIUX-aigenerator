@@ -117,7 +117,7 @@ npm start
 - **Assets & Share**: `/api/assets/:projectId/...`, `/api/share/:projectId`, `/api/share/view/:token`
 - **Settings (`/api/settings`)**: `router` config/models/test, `pricing`, `usage`, `maintenance`, `maintenance/prune`, `mcp-token`
 - **MCP Server (`/mcp`)**: JSON-RPC 2.0 Streamable HTTP endpoint (plus CLI stdio via `server/mcp/stdio.ts`)
-- **Backup (`/api/backup`)**: `GET /export` (ZIP dump + assets), `POST /restore`
+- **Backup (`/api/share/admin/backup`)**: `GET /export` (ZIP dump + assets), `POST /restore`
 
 ---
 

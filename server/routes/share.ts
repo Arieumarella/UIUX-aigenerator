@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
 import { db, sqlite } from '../db/index.js';
@@ -18,10 +19,10 @@ import {
   components,
 } from '../db/schema.js';
 import { eq, asc } from 'drizzle-orm';
-import { requireAuth, requireRole, clientIp } from '../middleware/auth.js';
+import { requireAuth, requireRole, clientIp, rateLimit } from '../middleware/auth.js';
 import { UPLOADS_DIR, safeAssetPath } from './assets.js';
-import { decryptSecret } from '../services/crypto.js';
-import { getRouterConfig, saveRouterConfig } from '../services/settingsService.js';
+import { decryptSecret, encryptSecret } from '../services/crypto.js';
+import { saveRouterConfig } from '../services/settingsService.js';
 import { isStr, str } from '../lib/validate.js';
 
 export const shareRoutes = new Hono();
@@ -103,14 +104,23 @@ shareRoutes.get('/admin/backup/export', async (c) => {
     .select()
     .from(settings)
     .all()
-    .map((row) => {
-      if (row.key !== 'router_config') return row;
+    .flatMap((row) => {
+      if (row.key === 'mcp_token_enc') {
+        if (!includeSecrets) return [];
+        try {
+          const encVal = JSON.parse(row.valueJson) as string;
+          return [{ ...row, valueJson: JSON.stringify(decryptSecret(encVal || '')) }];
+        } catch {
+          return [];
+        }
+      }
+      if (row.key !== 'router_config') return [row];
       try {
         const parsed = JSON.parse(row.valueJson) as { apiKey?: string; [k: string]: unknown };
         parsed.apiKey = includeSecrets ? decryptSecret(parsed.apiKey || '') : '';
-        return { ...row, valueJson: JSON.stringify(parsed) };
+        return [{ ...row, valueJson: JSON.stringify(parsed) }];
       } catch {
-        return row;
+        return [row];
       }
     });
 
@@ -149,6 +159,11 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
   const file = form.get('file');
   if (!file || typeof file === 'string') return c.json({ error: 'file required' }, 400);
 
+  const MAX_ZIP_BYTES = 120 * 1024 * 1024;
+  if (file.size > MAX_ZIP_BYTES) {
+    return c.json({ error: 'Ukuran file backup ZIP melebihi batas (120 MB)' }, 400);
+  }
+
   let zip: AdmZip;
   try {
     zip = new AdmZip(Buffer.from(await file.arrayBuffer()));
@@ -161,8 +176,35 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
     return c.json({ error: 'kanvasforge-dump.json not found in zip' }, 400);
   }
 
+  const readZipEntryLimited = (entry: AdmZip.IZipEntry, maxBytes: number): Buffer | null => {
+    if (entry.header.method === 0) {
+      const raw = entry.getCompressedData();
+      return raw.byteLength <= maxBytes ? raw : null;
+    }
+    if (entry.header.method === 8) {
+      try {
+        return zlib.inflateRawSync(entry.getCompressedData(), { maxOutputLength: maxBytes });
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+
+  const MAX_DUMP_BYTES = 50 * 1024 * 1024;
+  const MAX_UPLOAD_FILES = 500;
+  const MAX_SINGLE_UPLOAD_BYTES = 20 * 1024 * 1024;
+  const MAX_TOTAL_UPLOAD_BYTES = 100 * 1024 * 1024;
+  if (dumpEntry.header.size > MAX_DUMP_BYTES) {
+    return c.json({ error: 'Ukuran kanvasforge-dump.json melebihi batas (50 MB)' }, 400);
+  }
+  const dumpBuf = readZipEntryLimited(dumpEntry, MAX_DUMP_BYTES);
+  if (!dumpBuf) {
+    return c.json({ error: 'Ukuran kanvasforge-dump.json melebihi batas (50 MB) atau metode kompresi tidak didukung' }, 400);
+  }
+
   try {
-    const dump = JSON.parse(dumpEntry.getData().toString('utf-8'));
+    const dump = JSON.parse(dumpBuf.toString('utf-8'));
     if (!dump || typeof dump !== 'object' || Array.isArray(dump)) {
       return c.json({ error: 'Format kanvasforge-dump.json tidak valid' }, 400);
     }
@@ -181,11 +223,29 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
     }
     const projectsRows = (dump.projects || []) as Record<string, unknown>[];
     const screensRows = (dump.screens || []) as Record<string, unknown>[];
+    const snapshotsRows = (dump.screenSnapshots || []) as Record<string, unknown>[];
     const commentsRows = (dump.comments || []) as Record<string, unknown>[];
     const assetsRows = (dump.assets || []) as Record<string, unknown>[];
+    const skillsRows = (dump.skills || []) as Record<string, unknown>[];
+    const messagesRows = (dump.screenMessages || []) as Record<string, unknown>[];
+    const componentsRows = (dump.components || []) as Record<string, unknown>[];
+    const shareLinksRows = (dump.shareLinks || []) as Record<string, unknown>[];
     const settingsRows = (dump.settings || []) as Record<string, unknown>[];
-    for (const r of [...projectsRows, ...screensRows, ...commentsRows, ...assetsRows]) {
-      if (typeof r.id !== 'string' || !r.id) return c.json({ error: 'Baris dump tanpa id valid' }, 400);
+    const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+    for (const r of [
+      ...projectsRows,
+      ...screensRows,
+      ...snapshotsRows,
+      ...commentsRows,
+      ...assetsRows,
+      ...skillsRows,
+      ...messagesRows,
+      ...componentsRows,
+      ...shareLinksRows,
+    ]) {
+      if (typeof r.id !== 'string' || !SAFE_ID_RE.test(r.id)) {
+        return c.json({ error: 'Baris dump tanpa id aman/valid' }, 400);
+      }
     }
     for (const r of settingsRows) {
       if (typeof r.key !== 'string' || typeof r.valueJson !== 'string') {
@@ -195,17 +255,57 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
 
     const restoreUploads = () => {
       const uploadsRoot = path.resolve(UPLOADS_DIR);
+      let count = 0;
+      let restoredUploads = 0;
+      let skippedUploads = 0;
+      let totalBytes = 0;
       for (const entry of zip.getEntries()) {
         if (entry.isDirectory) continue;
         const entryName = entry.entryName.replace(/\\/g, '/');
         if (!entryName.startsWith('uploads/')) continue;
+        if (++count > MAX_UPLOAD_FILES) {
+          skippedUploads++;
+          continue;
+        }
+        if (entry.header.size > MAX_SINGLE_UPLOAD_BYTES) {
+          skippedUploads++;
+          continue;
+        }
         const rel = entryName.slice('uploads/'.length);
-        if (!rel || rel.includes('..') || path.isAbsolute(rel)) continue;
+        const relParts = rel.split('/');
+        if (!rel || path.isAbsolute(rel) || relParts.some((seg) => !seg || seg === '.' || seg === '..')) {
+          skippedUploads++;
+          continue;
+        }
         const dest = path.resolve(uploadsRoot, rel);
-        if (!dest.startsWith(uploadsRoot + path.sep)) continue;
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, entry.getData());
+        if (!dest.startsWith(uploadsRoot + path.sep)) {
+          skippedUploads++;
+          continue;
+        }
+        const data = readZipEntryLimited(entry, MAX_SINGLE_UPLOAD_BYTES);
+        if (!data || totalBytes + data.byteLength > MAX_TOTAL_UPLOAD_BYTES) {
+          skippedUploads++;
+          continue;
+        }
+        try {
+          if (fs.existsSync(dest) && fs.lstatSync(dest).isSymbolicLink()) {
+            skippedUploads++;
+            continue;
+          }
+          const parentDir = path.dirname(dest);
+          if (fs.existsSync(parentDir) && fs.lstatSync(parentDir).isSymbolicLink()) {
+            skippedUploads++;
+            continue;
+          }
+          fs.mkdirSync(parentDir, { recursive: true });
+          fs.writeFileSync(dest, data);
+          totalBytes += data.byteLength;
+          restoredUploads++;
+        } catch {
+          skippedUploads++;
+        }
       }
+      return { restoredUploads, skippedUploads };
     };
 
     sqlite.transaction(() => {
@@ -229,17 +329,32 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
       }
       for (const raw of settingsRows) {
         const t = raw as { key: string; valueJson: string; [k: string]: unknown };
+        if (t.key === 'mcp_token_enc') {
+          try {
+            const val = JSON.parse(t.valueJson || '""');
+            if (typeof val === 'string' && val.trim()) {
+              t.valueJson = JSON.stringify(encryptSecret(val.trim()));
+            } else {
+              continue;
+            }
+          } catch {
+            continue;
+          }
+        }
         if (t.key === 'router_config') {
           try {
-            const parsed = JSON.parse(t.valueJson || '{}') as { apiKey?: string; [k: string]: unknown };
-            if (!parsed.apiKey) {
-              parsed.apiKey = getRouterConfig().apiKey;
+            const parsed = JSON.parse(t.valueJson || '{}');
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+            const cfgObj = parsed as { apiKey?: unknown; [k: string]: unknown };
+            // Delete empty/non-string apiKey so saveRouterConfig preserves existing encrypted secret even if decrypt fails.
+            if (typeof cfgObj.apiKey !== 'string' || !cfgObj.apiKey.trim()) {
+              delete cfgObj.apiKey;
             }
-            saveRouterConfig(parsed);
-            continue;
+            saveRouterConfig(cfgObj as Partial<import('../../shared/types.js').RouterConfig>);
           } catch {
-            // fallback to direct insert
+            // Skip malformed router_config instead of overwriting DB with corrupt JSON.
           }
+          continue;
         }
         db.insert(settings).values(t as typeof settings.$inferInsert).onConflictDoUpdate({ target: settings.key, set: t }).run();
       }
@@ -249,17 +364,27 @@ shareRoutes.post('/admin/backup/restore', async (c) => {
       for (const t of dump.components || []) {
         db.insert(components).values(t).onConflictDoUpdate({ target: components.id, set: t }).run();
       }
-      for (const t of dump.shareLinks || []) {
-        db.insert(shareLinks).values(t).onConflictDoUpdate({ target: shareLinks.id, set: t }).run();
+      for (const t of shareLinksRows) {
+        if (typeof t.token === 'string' && t.token) {
+          const existingByToken = db
+            .select({ id: shareLinks.id })
+            .from(shareLinks)
+            .where(eq(shareLinks.token, t.token))
+            .get();
+          if (existingByToken && existingByToken.id !== t.id) continue;
+        }
+        db.insert(shareLinks).values(t as typeof shareLinks.$inferInsert).onConflictDoUpdate({ target: shareLinks.id, set: t }).run();
       }
     })();
-    restoreUploads();
+    const uploadStats = restoreUploads();
 
     return c.json({
       ok: true,
       projects: projectsRows.length,
       screens: screensRows.length,
       assets: assetsRows.length,
+      restoredUploads: uploadStats.restoredUploads,
+      skippedUploads: uploadStats.skippedUploads,
     });
   } catch (err) {
     return c.json({ error: `Gagal restore backup: ${String((err as Error).message || err)}` }, 400);
@@ -371,10 +496,13 @@ shareRoutes.get('/:token/assets/:assetId', (c) => {
   const fp = safeAssetPath(asset.projectId, asset.filename);
   if (!fp || !fs.existsSync(fp)) return c.json({ error: 'File missing' }, 404);
   c.header('Content-Type', asset.mimeType);
-  c.header('Cache-Control', 'public, max-age=86400');
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Cache-Control', 'private, max-age=86400');
   if (asset.mimeType === 'image/svg+xml') c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
   return c.body(fs.readFileSync(fp));
 });
+
+const shareCommentLimiter = rateLimit('share-comment', { maxAttempts: 30 });
 
 // Visitor comment via share link
 shareRoutes.post('/:token/comments', async (c) => {
@@ -382,6 +510,9 @@ shareRoutes.post('/:token/comments', async (c) => {
   if (!link || !link.isActive || !link.allowComments) return c.json({ error: 'Comments disabled' }, 403);
   const { blocked } = checkSharePin(c, link);
   if (blocked) return blocked;
+  const commentBlocked = shareCommentLimiter.check(c);
+  if (commentBlocked) return commentBlocked;
+  shareCommentLimiter.fail(c);
 
   const body = await c.req
     .json<{

@@ -80,10 +80,12 @@ export function extractProjectDesignTokens(
   }
 
   const mergedTokens: Record<string, string> = { ...DEFAULT_TOKENS };
-  for (const [k, v] of Object.entries(rawTokens)) {
-    if (typeof v === 'string' && v.trim()) {
-      const key = k.startsWith('--') ? k : `--${k}`;
-      mergedTokens[key] = v.trim();
+  if (rawTokens && typeof rawTokens === 'object' && !Array.isArray(rawTokens)) {
+    for (const [k, v] of Object.entries(rawTokens)) {
+      if (typeof v === 'string' && v.trim()) {
+        const key = k.startsWith('--') ? k : `--${k}`;
+        mergedTokens[key] = v.trim();
+      }
     }
   }
 
@@ -157,38 +159,43 @@ export function extractProjectDesignTokens(
   const bodyFont = mergedTokens['--font-body'] || pair.body;
   const fonts = fontSet.size ? [...new Set([headingFont, bodyFont, ...fontSet])] : [headingFont, bodyFont];
 
+  const safeCssVal = (v: string) => String(v).replace(/[<>{};]/g, '').replace(/\r?\n/g, ' ').trim();
+  const safeComment = (v: string) => String(v).replace(/\*\//g, '* /').replace(/\r?\n/g, ' ').trim();
+  const safeHeadingFont = safeCssVal(headingFont);
+  const safeBodyFont = safeCssVal(bodyFont);
+
   // 1. Standard CSS Variables (tokens.css)
   const cssLines: string[] = [
-    `/* Kodingin Design Tokens — ${project.name} */`,
+    `/* Kodingin Design Tokens — ${safeComment(project.name)} */`,
     ':root {',
   ];
   for (const c of colors) {
-    cssLines.push(`  --color-${c.name}: ${c.value};`);
+    cssLines.push(`  --color-${c.name}: ${safeCssVal(c.value)};`);
   }
   for (const r of radii) {
-    cssLines.push(`  --radius-${r.name}: ${r.value};`);
+    cssLines.push(`  --radius-${r.name}: ${safeCssVal(r.value)};`);
   }
-  cssLines.push(`  --font-heading: ${headingFont};`);
-  cssLines.push(`  --font-body: ${bodyFont};`);
-  cssLines.push(`  --font-sans: ${bodyFont};`);
+  cssLines.push(`  --font-heading: ${safeHeadingFont};`);
+  cssLines.push(`  --font-body: ${safeBodyFont};`);
+  cssLines.push(`  --font-sans: ${safeBodyFont};`);
   cssLines.push('}');
   const css = `${cssLines.join('\n')}\n`;
 
   // 2. Tailwind v4 @theme (theme.css)
   const v4Lines: string[] = [
-    `/* Kodingin Tailwind CSS v4 @theme — ${project.name} */`,
+    `/* Kodingin Tailwind CSS v4 @theme — ${safeComment(project.name)} */`,
     '@import "tailwindcss";',
     '',
     '@theme {',
   ];
   for (const c of colors) {
-    v4Lines.push(`  --color-${c.name}: ${c.value};`);
+    v4Lines.push(`  --color-${c.name}: ${safeCssVal(c.value)};`);
   }
   for (const r of radii) {
-    v4Lines.push(`  --radius-${r.name}: ${r.value};`);
+    v4Lines.push(`  --radius-${r.name}: ${safeCssVal(r.value)};`);
   }
-  v4Lines.push(`  --font-heading: ${headingFont};`);
-  v4Lines.push(`  --font-sans: ${bodyFont};`);
+  v4Lines.push(`  --font-heading: ${safeHeadingFont};`);
+  v4Lines.push(`  --font-sans: ${safeBodyFont};`);
   v4Lines.push('}');
   const tailwindV4 = `${v4Lines.join('\n')}\n`;
 
@@ -209,7 +216,7 @@ export function extractProjectDesignTokens(
       },
     },
   };
-  const tailwindV3 = `// Kodingin Tailwind v3 Config — ${project.name}\n/** @type {import('tailwindcss').Config} */\nmodule.exports = ${JSON.stringify(v3Config, null, 2)};\n`;
+  const tailwindV3 = `// Kodingin Tailwind v3 Config — ${safeComment(project.name)}\n/** @type {import('tailwindcss').Config} */\nmodule.exports = ${JSON.stringify(v3Config, null, 2)};\n`;
 
   // 4. W3C Design Tokens Format JSON (tokens.json)
   const w3cObj: {

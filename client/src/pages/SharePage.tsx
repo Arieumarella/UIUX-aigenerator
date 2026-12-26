@@ -36,6 +36,10 @@ interface ShareScreenDetail {
 
 export default function SharePage() {
   const { token } = useParams<{ token: string }>();
+  return <SharePageInner key={token || 'empty'} token={token} />;
+}
+
+function SharePageInner({ token }: { token?: string }) {
   const qc = useQueryClient();
   const { theme, setTheme } = useApp();
   const canvas = useCanvas();
@@ -69,14 +73,52 @@ export default function SharePage() {
   });
   const [instruction, setInstruction] = useState('');
 
+  useEffect(() => {
+    try {
+      setPin(sessionStorage.getItem(`kf-share-pin-${token}`) || '');
+    } catch {
+      setPin('');
+    }
+    setPinInput('');
+    setPinError('');
+    setPendingPin(null);
+  }, [token]);
+
+  useEffect(() => {
+    canvas.setMode('preview');
+    canvas.setHighlight(null);
+    canvas.setLintIssues([]);
+  }, [token]);
+
   const pinParam = pin ? `?pin=${encodeURIComponent(pin)}` : '';
 
   const overview = useQuery({
     queryKey: ['share', token, pin],
-    queryFn: () => api.get<ShareOverview>(`/api/share/${token}${pinParam}`),
+    queryFn: () =>
+      api.get<ShareOverview>(`/api/share/${token}`, pin ? { headers: { 'X-Share-Pin': pin } } : undefined),
     enabled: !!token,
     retry: false,
   });
+
+  useEffect(() => {
+    const errObj = overview.error as ApiError | null;
+    if (errObj?.status === 401 && pin && token) {
+      try {
+        sessionStorage.removeItem(`kf-share-pin-${token}`);
+      } catch {
+        // ignore
+      }
+    }
+  }, [overview.error, pin, token]);
+
+  useEffect(() => {
+    if (!overview.data || !token || !pin) return;
+    try {
+      sessionStorage.setItem(`kf-share-pin-${token}`, pin);
+    } catch {
+      // ignore
+    }
+  }, [overview.data, token, pin]);
 
   useEffect(() => {
     const screens = overview.data?.screens;
@@ -95,9 +137,24 @@ export default function SharePage() {
 
   const screenDetail = useQuery({
     queryKey: ['share-screen', token, activeScreenId, pin],
-    queryFn: () => api.get<ShareScreenDetail>(`/api/share/${token}/screens/${activeScreenId}${pinParam}`),
+    queryFn: () =>
+      api.get<ShareScreenDetail>(
+        `/api/share/${token}/screens/${activeScreenId}`,
+        pin ? { headers: { 'X-Share-Pin': pin } } : undefined,
+      ),
     enabled: !!token && !!activeScreenId && !!overview.data,
   });
+
+  const fetchShareScreenHtml = useCallback(
+    (sid: string) =>
+      api
+        .get<ShareScreenDetail>(
+          `/api/share/${token}/screens/${sid}`,
+          pin ? { headers: { 'X-Share-Pin': pin } } : undefined,
+        )
+        .then((d) => d.htmlContent),
+    [token, pin],
+  );
 
   const tokens = useMemo(() => {
     try {
@@ -129,16 +186,20 @@ export default function SharePage() {
 
   const addComment = useMutation({
     mutationFn: () =>
-      api.post(`/api/share/${token}/comments${pinParam}`, {
-        screenId: activeScreenId,
-        targetUid: pendingPin!.uid,
-        elementTag: pendingPin!.tag,
-        elementSnippet: pendingPin!.snippet,
-        pinXPct: pendingPin!.xPct,
-        pinYPct: pendingPin!.yPct,
-        authorName,
-        instruction,
-      }),
+      api.post(
+        `/api/share/${token}/comments`,
+        {
+          screenId: activeScreenId,
+          targetUid: pendingPin!.uid,
+          elementTag: pendingPin!.tag,
+          elementSnippet: pendingPin!.snippet,
+          pinXPct: pendingPin!.xPct,
+          pinYPct: pendingPin!.yPct,
+          authorName,
+          instruction,
+        },
+        pin ? { headers: { 'X-Share-Pin': pin } } : undefined,
+      ),
     onSuccess: () => {
       try {
         localStorage.setItem('kf-reviewer-name', authorName);
@@ -157,11 +218,6 @@ export default function SharePage() {
     e.preventDefault();
     if (!pinInput.trim()) return;
     setPinError('');
-    try {
-      sessionStorage.setItem(`kf-share-pin-${token}`, pinInput.trim());
-    } catch {
-      // ignore
-    }
     setPin(pinInput.trim());
   };
 
@@ -207,6 +263,20 @@ export default function SharePage() {
             Buka Prototype
           </button>
         </form>
+      </div>
+    );
+  }
+
+  if (err?.status === 429) {
+    return (
+      <div className="min-h-full flex items-center justify-center bg-canvas p-4">
+        <div className="kf-panel p-8 max-w-md w-full text-center space-y-3">
+          <AlertCircle className="w-8 h-8 text-amber-500 mx-auto" />
+          <h1 className="text-base font-bold text-fg">Terlalu Banyak Percobaan PIN</h1>
+          <p className="text-xs text-fg-muted">
+            Demi keamanan, akses dikunci sementara selama 15 menit. Silakan coba lagi nanti.
+          </p>
+        </div>
       </div>
     );
   }
@@ -473,9 +543,7 @@ export default function SharePage() {
             tokens={tokens}
             initialDarkPreview={canvas.darkPreview}
             allowDownloadZip={false}
-            fetchScreenHtml={(sid) =>
-              api.get<ShareScreenDetail>(`/api/share/${token}/screens/${sid}${pinParam}`).then((d) => d.htmlContent)
-            }
+            fetchScreenHtml={fetchShareScreenHtml}
             onClose={() => setPresentOpen(false)}
           />
         )}
