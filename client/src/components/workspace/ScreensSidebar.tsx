@@ -34,6 +34,7 @@ interface Props {
   sitemap: ScreenPlanItem[];
   brokenNavSlugs: string[];
   activeScreenId?: string;
+  activeLintCount?: number;
   hasPrd: boolean;
   canEdit?: boolean;
   mobileOpen: boolean;
@@ -77,6 +78,7 @@ export default function ScreensSidebar({
   sitemap,
   brokenNavSlugs,
   activeScreenId,
+  activeLintCount,
   hasPrd,
   canEdit = true,
   mobileOpen,
@@ -254,10 +256,15 @@ export default function ScreensSidebar({
                 const active = s.id === activeScreenId;
                 const hasHtml = !!s.htmlContent?.trim();
                 let lintCount = 0;
-                try {
-                  lintCount = (JSON.parse(s.lintReportJson || '[]') as unknown[]).length;
-                } catch {
-                  lintCount = 0;
+                if (active && typeof activeLintCount === 'number') {
+                  lintCount = activeLintCount;
+                } else {
+                  try {
+                    const parsedLint = JSON.parse(s.lintReportJson || '[]');
+                    lintCount = Array.isArray(parsedLint) ? parsedLint.length : 0;
+                  } catch {
+                    lintCount = 0;
+                  }
                 }
 
                 return (

@@ -248,7 +248,22 @@ Rules:
 - Only include patches for elements that exist in the HTML above. Never touch unrelated elements.`;
 }
 
-export function AUTOFIX_PROMPT(title: string, html: string, issues: unknown, manifest = ''): string {
+export function AUTOFIX_PROMPT(
+  title: string,
+  html: string,
+  issues: unknown,
+  manifest = '',
+  forceFullHtml = false,
+): string {
+  const outputFormat = forceFullHtml
+    ? `Return STRICT JSON only (full_html mode is REQUIRED because some issues are page-level or target elements without a persisted data-uid):
+{"mode":"full_html","html":"<complete fixed <body> inner HTML, no <html>/<head>/scripts/fences>","summary":"fix description"}`
+    : `Return STRICT JSON only (choose ONE mode):
+- If EVERY issue targets an element whose exact data-uid attribute ALREADY exists in CURRENT HTML above:
+  {"mode":"patches","patches":[{"target_uid":"existing-data-uid","action":"replace_outer_html","html":"<complete fixed element HTML preserving data-uid/data-shared-part/data-nav>","summary":"fix description"}]}
+- If ANY issue is page-level (e.g. horizontal overflow), targets an element WITHOUT a matching data-uid in CURRENT HTML above, or requires updating multiple wrappers:
+  {"mode":"full_html","html":"<complete fixed <body> inner HTML, no <html>/<head>/scripts/fences>","summary":"fix description"}`;
+
   return `Fix ALL of the following design linter/runtime issues on screen "${title}".
 
 CURRENT HTML:
@@ -262,11 +277,7 @@ Fix rules by issue kind:
 - "broken-image": replace broken/missing <img src="..."> with a matching uploaded asset URL above if relevant; otherwise replace the <img> with a clean styled placeholder container (<div class="... flex items-center justify-center bg-slate-100 text-slate-400"><i data-lucide="image" class="w-6 h-6"></i></div>). NEVER use data:image/svg+xml (stripped by sanitizer) or random external image URLs.
 - "runtime" (Lucide icon not rendered): replace the invalid data-lucide="..." name with a valid standard Lucide icon name (e.g. layout-dashboard, settings, users, search, check, alert-circle, file-text, home, bell, arrow-right, image, star, shopping-cart).
 
-Return STRICT JSON only (choose ONE mode):
-- If EVERY issue targets an element whose exact data-uid attribute ALREADY exists in CURRENT HTML above:
-  {"mode":"patches","patches":[{"target_uid":"existing-data-uid","action":"replace_outer_html","html":"<complete fixed element HTML preserving data-uid/data-shared-part/data-nav>","summary":"fix description"}]}
-- If ANY issue is page-level (e.g. horizontal overflow), targets an element WITHOUT a matching data-uid in CURRENT HTML above, or requires updating multiple wrappers:
-  {"mode":"full_html","html":"<complete fixed <body> inner HTML, no <html>/<head>/scripts/fences>","summary":"fix description"}`;
+${outputFormat}`;
 }
 
 export function CHAT_EDIT_PROMPT(

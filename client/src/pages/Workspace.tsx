@@ -239,8 +239,13 @@ export default function Workspace() {
         canvas.setLintIssues(msg.issues);
         const serialized = JSON.stringify(msg.issues);
         if (canEdit && activeScreen && serialized !== activeScreen.lintReportJson) {
+          const targetScreenId = activeScreen.id;
+          // Sync React Query cache immediately so ScreensSidebar badge matches the live right-panel count.
+          qc.setQueryData<ScreenRow[]>(['screens', projectId], (old) =>
+            old ? old.map((s) => (s.id === targetScreenId ? { ...s, lintReportJson: serialized } : s)) : old,
+          );
           api
-            .put(`/api/projects/${projectId}/screens/${activeScreen.id}`, {
+            .put(`/api/projects/${projectId}/screens/${targetScreenId}`, {
               lintReportJson: serialized,
             })
             .catch(() => {});
@@ -927,7 +932,12 @@ export default function Workspace() {
         );
       }
     },
-    onError: (e: Error) => toast.error(`Gagal menerapkan patch: ${e.message}`),
+    onError: (e: Error, jobId) => {
+      if (jobDone?.id === jobId && jobDone.jobType === 'autofix') {
+        setJobDone(null);
+      }
+      toast.error(`Gagal menerapkan patch: ${e.message}`);
+    },
   });
 
   const createMissingSlug = (slug: string) => {
@@ -1108,6 +1118,7 @@ export default function Workspace() {
             sitemap={sitemap}
             brokenNavSlugs={brokenNavSlugs}
             activeScreenId={activeScreen?.id}
+            activeLintCount={canvas.lintIssues.length}
             hasPrd={!!project.prdMarkdown}
             canEdit={canEdit}
             mobileOpen={mobileScreensOpen}

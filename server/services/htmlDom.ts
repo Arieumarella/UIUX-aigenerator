@@ -17,6 +17,13 @@ function findByUid(root: HTMLElement, uid: string): HTMLElement | undefined {
   return root.querySelectorAll('[data-uid]').find((el) => el.getAttribute('data-uid') === uid);
 }
 
+/** Check whether an exact `data-uid` attribute actually exists in the persisted DB HTML. */
+export function hasElementUid(html: string, uid: string): boolean {
+  if (!html?.trim() || !uid) return false;
+  const root = parse(html, { comment: true });
+  return Boolean(findByUid(root, uid));
+}
+
 /**
  * Safely replace the outer HTML of an element matching `data-uid` without breaking
  * on nested same-tag elements (such as nested `<div>` cards or layouts).

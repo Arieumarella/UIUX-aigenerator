@@ -10,7 +10,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import { createJob, getJob } from '../services/jobRunner.js';
 import { composeSystemPrompt, ensureProjectDna, pickModelForJob } from '../services/skillEngine.js';
 import { getRouterConfig } from '../services/settingsService.js';
-import { replaceElementByUid, replaceSharedPart, safeRepoPath, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
+import { hasElementUid, replaceElementByUid, replaceSharedPart, safeRepoPath, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
 import { cancelBatch, getBatch, startBatch } from '../services/batchRunner.js';
 import { buildSpecContext, screensDigestForSpec } from '../services/appSpec.js';
 import { APP_PRESETS, isAppPresetId, resolveStackProfile } from '../../shared/appPresets.js';
@@ -362,12 +362,32 @@ aiRoutes.post('/start', async (c) => {
       if (!screen) return c.json({ error: 'screenId required' }, 400);
       if (projectId && screen.projectId !== projectId) return c.json({ error: 'screen tidak berada di project ini' }, 400);
       const rawIssues = Array.isArray(input.issues) ? input.issues : parseJsonArray(screen.lintReportJson);
-      const issues = rawIssues;
-      if (!issues.length) return c.json({ error: 'No lint issues recorded' }, 400);
+      if (!rawIssues.length) return c.json({ error: 'No lint issues recorded' }, 400);
+      // Verify which target_uids actually exist in persisted DB HTML so we never send synthetic iframe UIDs to patch mode.
+      let forceFullHtml = false;
+      const sanitizedIssues = rawIssues.map((raw) => {
+        if (!raw || typeof raw !== 'object') {
+          forceFullHtml = true;
+          return raw;
+        }
+        const item = raw as Record<string, unknown>;
+        const uid = typeof item.target_uid === 'string' ? item.target_uid : '';
+        const existsInDb = Boolean(uid && hasElementUid(screen.htmlContent, uid));
+        if (!existsInDb || item.kind === 'overflow') forceFullHtml = true;
+        if (existsInDb) return item;
+        const { target_uid: _ignored, ...rest } = item;
+        return { ...rest, note: 'target element has no persisted data-uid in DB HTML — fix via full_html mode' };
+      });
       messages = [
         {
           role: 'user',
-          content: AUTOFIX_PROMPT(screen.title, screen.htmlContent, issues, assetManifestFor(screen.projectId)),
+          content: AUTOFIX_PROMPT(
+            screen.title,
+            screen.htmlContent,
+            sanitizedIssues,
+            assetManifestFor(screen.projectId),
+            forceFullHtml,
+          ),
         },
       ];
       break;
@@ -610,8 +630,8 @@ aiRoutes.post('/apply-patches', async (c) => {
       {
         error:
           skipped.length > 0
-            ? `Tidak ada patch yang cocok (${skipped.length} target_uid tidak ditemukan di HTML screen). Jalankan ulang Auto-Fix Masalah Lint.`
-            : 'Output AI tidak berisi perubahan HTML/patch yang valid. Jalankan ulang Auto-Fix Masalah Lint.',
+            ? `Patch lama/tidak cocok (${skipped.length} target_uid tidak ditemukan di HTML screen). Klik ulang "Auto-Fix Masalah Lint" untuk membuat perbaikan baru.`
+            : 'Output AI tidak berisi perubahan HTML/patch yang valid. Klik ulang "Auto-Fix Masalah Lint".',
       },
       400,
     );
