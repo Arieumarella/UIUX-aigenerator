@@ -45,6 +45,50 @@ function balancedJsonEnd(text: string, start: number): number {
   return -1;
 }
 
+/** Safely repair common LLM JSON glitches (trailing commas, raw control chars inside strings) without touching valid JSON. */
+function repairJsonText(input: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        out += '\\r';
+      } else if (ch === '\t') {
+        out += '\\t';
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === ',') {
+      // Drop trailing comma before `}` or `]`.
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j])) j++;
+      if (input[j] === '}' || input[j] === ']') continue;
+      out += ch;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export function extractJson<T>(content: string): T {
   const raw = content.trim();
   const directCandidates: string[] = [];
@@ -55,10 +99,19 @@ export function extractJson<T>(content: string): T {
   if (firstFence) directCandidates.push(firstFence[1].trim());
   directCandidates.push(raw);
 
-  // Pass 1: try direct JSON.parse on all candidates before any substring scan.
+  // Pass 1: try direct JSON.parse on all candidates before any repair or substring scan.
   for (const text of directCandidates) {
     try {
       return JSON.parse(text) as T;
+    } catch {
+      /* try next candidate */
+    }
+  }
+
+  // Pass 1b: repair trailing commas / unescaped control chars inside JSON strings before falling back to scan.
+  for (const text of directCandidates) {
+    try {
+      return JSON.parse(repairJsonText(text)) as T;
     } catch {
       /* try next candidate */
     }
@@ -74,10 +127,15 @@ export function extractJson<T>(content: string): T {
       const end = balancedJsonEnd(text, i);
       if (end === -1) continue;
       attempts++;
+      const slice = text.slice(i, end);
       try {
-        return JSON.parse(text.slice(i, end)) as T;
+        return JSON.parse(slice) as T;
       } catch {
-        /* try next candidate */
+        try {
+          return JSON.parse(repairJsonText(slice)) as T;
+        } catch {
+          /* try next candidate */
+        }
       }
     }
   }

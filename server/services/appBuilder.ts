@@ -432,19 +432,17 @@ export function startAppWarningFix(projectId: string): AppBuildState {
         signal: ctrl.signal,
       });
 
-      let parsed: { files?: unknown } = {};
-      try {
-        parsed = extractJson<{ files?: unknown }>(clean);
-      } catch {
-        throw new Error('Output perbaikan warning bukan JSON valid (kemungkinan terpotong).');
-      }
       if (ctrl.signal.aborted || controllers.get(projectId) !== ctrl) {
         state.status = 'cancelled';
         state.currentStep = 'Dibatalkan';
         state.updatedAt = nowMs();
         return;
       }
-      const { files: patched, dropped } = parseFiles(parsed.files);
+      const extracted = extractFilesFromOutput(clean);
+      if (extracted.parseFailed && !extracted.files.length) {
+        throw new Error('Output perbaikan warning bukan JSON valid (kemungkinan terpotong).');
+      }
+      const { files: patched, dropped } = extracted;
       let applied = 0;
       for (const f of patched) {
         const isExisting = files.has(f.path);
@@ -586,7 +584,19 @@ function parseFiles(raw: unknown): { files: CompiledFile[]; dropped: number } {
   const files: CompiledFile[] = [];
   let dropped = 0;
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const obj = raw as Record<string, unknown>;
+    // Single file object shape: { path: "...", content: "..." }
+    if (
+      typeof (obj.path ?? obj.file ?? obj.filePath ?? obj.file_path ?? obj.filename) === 'string' &&
+      typeof (obj.content ?? obj.code ?? obj.contents ?? obj.body ?? obj.source) === 'string'
+    ) {
+      const fp = safeRepoPath(obj.path ?? obj.file ?? obj.filePath ?? obj.file_path ?? obj.filename);
+      const body = String(obj.content ?? obj.code ?? obj.contents ?? obj.body ?? obj.source);
+      if (fp && body.trim()) return { files: [{ path: fp, content: body }], dropped: 0 };
+      return { files: [], dropped: 1 };
+    }
+    // Dictionary map shape: { "src/App.tsx": "..." }
+    for (const [k, v] of Object.entries(obj)) {
       const filePath = safeRepoPath(k);
       if (!filePath || typeof v !== 'string' || !v.trim()) {
         dropped++;
@@ -603,8 +613,11 @@ function parseFiles(raw: unknown): { files: CompiledFile[]; dropped: number } {
       continue;
     }
     const entry = item as Record<string, unknown>;
-    const filePath = safeRepoPath(entry.path ?? entry.file ?? entry.filePath ?? entry.file_path ?? entry.name);
-    const contentRaw = typeof entry.content === 'string' ? entry.content : typeof entry.code === 'string' ? entry.code : '';
+    const filePath = safeRepoPath(
+      entry.path ?? entry.file ?? entry.filePath ?? entry.file_path ?? entry.filename ?? entry.file_name ?? entry.target ?? entry.name,
+    );
+    const rawContent = entry.content ?? entry.code ?? entry.contents ?? entry.body ?? entry.source ?? entry.text;
+    const contentRaw = typeof rawContent === 'string' ? rawContent : '';
     if (!filePath || !contentRaw.trim()) {
       dropped++;
       continue;
@@ -612,6 +625,129 @@ function parseFiles(raw: unknown): { files: CompiledFile[]; dropped: number } {
     files.push({ path: filePath, content: contentRaw });
   }
   return { files, dropped };
+}
+
+function unwrapFileListCandidate(parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  if (Array.isArray(parsed)) return parsed;
+  const obj = parsed as Record<string, unknown>;
+  for (const key of ['files', 'file_list', 'codeFiles', 'generatedFiles', 'artifacts', 'frontend', 'client', 'backend', 'pages', 'output']) {
+    if (obj[key] !== undefined) return obj[key];
+  }
+  for (const wrap of ['data', 'result', 'response']) {
+    const inner = obj[wrap];
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+      const nested = unwrapFileListCandidate(inner);
+      if (nested !== undefined) return nested;
+    }
+  }
+  // Single file object at top level
+  if (
+    typeof (obj.path ?? obj.file ?? obj.filePath ?? obj.file_path ?? obj.filename) === 'string' &&
+    typeof (obj.content ?? obj.code ?? obj.contents ?? obj.body ?? obj.source) === 'string'
+  ) {
+    return obj;
+  }
+  return undefined;
+}
+
+/** Decode JSON string literals safely starting at the opening quote index. */
+function readJsonString(src: string, openQuoteIdx: number): { value: string; end: number } | null {
+  if (src[openQuoteIdx] !== '"') return null;
+  let i = openQuoteIdx + 1;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      const raw = src.slice(openQuoteIdx, i + 1);
+      try {
+        return { value: JSON.parse(raw) as string, end: i + 1 };
+      } catch {
+        // Retry escaping raw control characters inside malformed JSON string
+        const escaped = raw.replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+        try {
+          return { value: JSON.parse(escaped) as string, end: i + 1 };
+        } catch {
+          return null;
+        }
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
+/** Last-resort recovery for partially truncated JSON or markdown file-fenced outputs. */
+function recoverFilesFallback(rawText: string): CompiledFile[] {
+  const found = new Map<string, string>();
+
+  // Strategy A: scan `{"path": "...", "content": "..."}` pairs directly (survives tail truncation / 1 bad entry)
+  const pairRe = /"(?:path|file|filePath|file_path|filename)"\s*:\s*/g;
+  let m: RegExpExecArray | null;
+  while ((m = pairRe.exec(rawText)) !== null) {
+    const pathStr = readJsonString(rawText, m.index + m[0].length);
+    if (!pathStr) continue;
+    const fp = safeRepoPath(pathStr.value);
+    if (!fp) continue;
+    const tail = rawText.slice(pathStr.end, pathStr.end + 120);
+    const contentKey = tail.match(/^\s*,\s*"(?:content|code|contents|body|source)"\s*:\s*/);
+    if (!contentKey) continue;
+    const contentStart = pathStr.end + contentKey[0].length;
+    const contentStr = readJsonString(rawText, contentStart);
+    if (!contentStr || !contentStr.value.trim()) continue;
+    found.set(fp, contentStr.value);
+    pairRe.lastIndex = contentStr.end;
+  }
+  if (found.size > 0) {
+    return [...found.entries()].map(([p, content]) => ({ path: p, content }));
+  }
+
+  // Strategy B: markdown code blocks preceded by a file path heading/label
+  const mdRe = /(?:^|\n)(?:#+\s*|\/\/\s*FILE:\s*|\*\*|`)([a-zA-Z0-9._@/\[\]()+$-]+\.[a-zA-Z0-9]{1,10})(?:\*\*|`|:)?[^\n]*\r?\n```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n```/g;
+  while ((m = mdRe.exec(rawText)) !== null) {
+    const fp = safeRepoPath(m[1]);
+    if (!fp || !m[2].trim()) continue;
+    found.set(fp, m[2]);
+  }
+  return [...found.entries()].map(([p, content]) => ({ path: p, content }));
+}
+
+function extractFilesFromOutput(rawText: string): {
+  files: CompiledFile[];
+  dropped: number;
+  parseFailed: boolean;
+  topKeys: string[];
+} {
+  let parseFailed = false;
+  let topKeys: string[] = [];
+  let primaryDropped = 0;
+
+  try {
+    const parsed = extractJson<unknown>(rawText);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      topKeys = Object.keys(parsed as Record<string, unknown>).slice(0, 8);
+    }
+    const candidate = unwrapFileListCandidate(parsed);
+    if (candidate !== undefined) {
+      const res = parseFiles(candidate);
+      if (res.files.length > 0) {
+        return { files: res.files, dropped: res.dropped, parseFailed: false, topKeys };
+      }
+      primaryDropped = res.dropped;
+    }
+  } catch {
+    parseFailed = true;
+  }
+
+  // Fallback recovery (handles Pass-2 inner JSON hijack, truncated tail, or markdown-fenced output).
+  const recovered = recoverFilesFallback(rawText);
+  if (recovered.length > 0) {
+    return { files: recovered, dropped: primaryDropped, parseFailed: false, topKeys };
+  }
+  return { files: [], dropped: primaryDropped, parseFailed, topKeys };
 }
 
 function isOwnedBy(filePath: string, prefixes: string[]): boolean {
@@ -1004,18 +1140,26 @@ async function runAppBuild(
           completionTokens += result.completionTokens;
           if (signal.aborted) break;
 
-          let parsed: { files?: unknown } = {};
-          try {
-            parsed = extractJson<{ files?: unknown }>(clean);
-          } catch {
-            throw new Error(`Output ${STEP_TITLE[step.key]} bukan JSON valid (kemungkinan terpotong). Coba lagi.`);
+          const extracted = extractFilesFromOutput(clean);
+          if (!extracted.files.length) {
+            if (extracted.parseFailed) {
+              throw new Error(`Output ${STEP_TITLE[step.key]} bukan JSON valid (kemungkinan terpotong). Coba lagi.`);
+            }
+            console.error('[appBuilder] empty files for step', {
+              step: step.key,
+              topKeys: extracted.topKeys,
+              dropped: extracted.dropped,
+              len: clean.length,
+              sample: clean.slice(0, 200),
+            });
+            throw new Error(
+              `Tidak ada file yang dihasilkan untuk ${STEP_TITLE[step.key]}${
+                extracted.topKeys.length ? ` (keys: ${extracted.topKeys.join(', ')})` : ''
+              }${extracted.dropped ? `, ${extracted.dropped} entri tidak valid` : ''}`,
+            );
           }
-          const parsedRes = parseFiles(parsed.files);
-          if (!parsedRes.files.length) {
-            throw new Error(`Tidak ada file yang dihasilkan untuk ${STEP_TITLE[step.key]}`);
-          }
-          files = parsedRes.files;
-          dropped = parsedRes.dropped;
+          files = extracted.files;
+          dropped = extracted.dropped;
           lastStepErr = undefined;
           break;
         } catch (stepErr) {

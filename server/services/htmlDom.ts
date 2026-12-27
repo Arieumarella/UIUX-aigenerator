@@ -3,14 +3,21 @@ import { parse, type HTMLElement } from 'node-html-parser';
 
 export function safeRepoPath(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  const cleaned = raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '');
   if (!cleaned || cleaned.length > 220) return null;
   if (cleaned.includes('\0') || /[<>:"|?*]/.test(cleaned)) return null;
-  const segments = cleaned.split('/');
-  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
-  // Allow Next.js dynamic/catch-all/route-group ([id], [[...route]], (auth)) and SvelteKit (+page.svelte).
-  if (!/^[a-zA-Z0-9._@/\[\]()+-]+$/.test(cleaned)) return null;
-  return cleaned;
+  const rawSegs = cleaned.split('/');
+  if (rawSegs.some((seg) => seg === '..')) return null;
+  const normalized = rawSegs.filter((seg) => seg && seg !== '.').join('/');
+  if (!normalized) return null;
+  // Allow Next.js ([id], [[...route]], (auth)), SvelteKit (+page.svelte), and Remix/TanStack ($id.tsx).
+  if (!/^[a-zA-Z0-9._@/\[\]()+$-]+$/.test(normalized)) return null;
+  return normalized;
 }
 
 function findByUid(root: HTMLElement, uid: string): HTMLElement | undefined {
