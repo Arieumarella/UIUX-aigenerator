@@ -7,6 +7,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import {
   APP_BUILD_STEPS,
   cancelAppBuild,
+  resumeAppBuild,
   startAppWarningFix,
   getAppBuild,
   getAppBuildFiles,
@@ -188,6 +189,22 @@ appRoutes.post('/:projectId/fix-warnings', requireRole('admin', 'editor'), (c) =
 
 appRoutes.post('/:projectId/cancel', requireRole('admin', 'editor'), (c) => {
   return c.json({ ok: cancelAppBuild(c.req.param('projectId')!) });
+});
+
+appRoutes.post('/:projectId/resume', requireRole('admin', 'editor'), (c) => {
+  const projectId = c.req.param('projectId')!;
+  if (!db.select().from(projects).where(eq(projects.id, projectId)).get()) {
+    return c.json({ error: 'Not found' }, 404);
+  }
+  if (getAppBuild(projectId)?.status === 'running') {
+    return c.json({ error: 'Build aplikasi masih berjalan' }, 409);
+  }
+  try {
+    const state = resumeAppBuild(projectId);
+    return c.json({ ok: true, state });
+  } catch (err) {
+    return c.json({ error: String((err as Error)?.message || err) }, 400);
+  }
 });
 
 appRoutes.post('/:projectId/rebuild-step', requireRole('admin', 'editor'), async (c) => {

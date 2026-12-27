@@ -470,6 +470,7 @@ export const CANVAS_BRIDGE = String.raw`
 
   // ---- Zero-token Design Linter ----
   function runLint() {
+    initLucide();
     var issues = [];
     var docW = document.documentElement;
     var overflowX = docW.scrollWidth - docW.clientWidth;
@@ -483,18 +484,41 @@ export const CANVAS_BRIDGE = String.raw`
       });
       if (maxEl) {
         ensureUidEl(maxEl);
-        issues.push({ kind: 'overflow', message: 'Widest overflowing element: <' + maxEl.tagName.toLowerCase() + '> right edge ' + Math.round(maxRight) + 'px', target_uid: maxEl.getAttribute('data-uid') });
+        issues.push({
+          kind: 'overflow',
+          message: 'Widest overflowing element: <' + maxEl.tagName.toLowerCase() + '> right edge ' + Math.round(maxRight) + 'px',
+          target_uid: maxEl.getAttribute('data-uid'),
+          tag: maxEl.tagName.toLowerCase(),
+          snippet: maxEl.outerHTML.slice(0, 260),
+        });
       }
     }
     document.querySelectorAll('img').forEach(function (img) {
       if (img.complete && img.naturalWidth === 0) {
         ensureUidEl(img);
-        issues.push({ kind: 'broken-image', message: 'Broken image: ' + (img.getAttribute('src') || '(empty src)').slice(0, 120), target_uid: img.getAttribute('data-uid') });
+        issues.push({
+          kind: 'broken-image',
+          message: 'Broken image: ' + (img.getAttribute('src') || '(empty src)').slice(0, 120),
+          target_uid: img.getAttribute('data-uid'),
+          tag: 'img',
+          snippet: img.outerHTML.slice(0, 260),
+        });
       }
     });
-    document.querySelectorAll('svg.lucide, i[data-lucide]').forEach(function (el) {
-      if (el.tagName === 'I') { ensureUidEl(el); issues.push({ kind: 'runtime', message: 'Lucide icon not rendered: ' + (el.getAttribute('data-lucide') || '?'), target_uid: el.getAttribute('data-uid') }); }
-    });
+    if (window.lucide) {
+      document.querySelectorAll('svg.lucide, i[data-lucide]').forEach(function (el) {
+        if (el.tagName === 'I') {
+          ensureUidEl(el);
+          issues.push({
+            kind: 'runtime',
+            message: 'Lucide icon not rendered: ' + (el.getAttribute('data-lucide') || '?'),
+            target_uid: el.getAttribute('data-uid'),
+            tag: 'i',
+            snippet: el.outerHTML.slice(0, 200),
+          });
+        }
+      });
+    }
     var navSet = {};
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       var slug = (el.getAttribute('data-nav') || '').trim();
@@ -555,6 +579,7 @@ export const CANVAS_BRIDGE = String.raw`
     initLucide();
     document.body.setAttribute('data-kf-mode', MODE);
     setTimeout(runLint, 300);
+    setTimeout(runLint, 1400);
     post({ type: 'KF_READY' });
     postHeight();
     setInterval(postHeight, 400);

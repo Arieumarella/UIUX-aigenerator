@@ -3,9 +3,10 @@ import { db, nowMs } from '../db/index.js';
 import { aiJobs } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 import type { JobType, RouterConfig } from '../../shared/types.js';
-import { chatWithFallback, type ChatMessage, type ChatResult } from './routerClient.js';
+import { chatWithFallback, PartialStreamError, type ChatMessage, type ChatResult } from './routerClient.js';
 import { getRouterConfig } from './settingsService.js';
 import { sanitizeAiHtml } from './htmlDom.js';
+import { extractJson } from './aiPrompts.js';
 
 export interface JobPayload {
   messages: ChatMessage[];
@@ -22,6 +23,18 @@ export function getLiveBuffer(id: string): string | undefined {
   return liveBuffers.get(id);
 }
 
+function isIncompleteJson(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (!/^[\[{`]/.test(trimmed)) return false;
+  try {
+    extractJson<unknown>(trimmed);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export async function runChatWithContinue(
   cfg: RouterConfig,
   opts: {
@@ -33,29 +46,58 @@ export async function runChatWithContinue(
     onDelta?: (chunk: string) => void;
   },
 ): Promise<{ clean: string; result: ChatResult }> {
-  let result = await chatWithFallback(cfg, opts);
+  let result: ChatResult;
+  let recoveredFromDrop = false;
+  try {
+    result = await chatWithFallback(cfg, opts);
+  } catch (err) {
+    if (err instanceof PartialStreamError) {
+      result = err.partial;
+      recoveredFromDrop = true;
+    } else {
+      throw err;
+    }
+  }
 
   const truncatedHtml = (t: string) => !/[>}\]`"']\s*$/.test(t.trimEnd());
-  for (let pass = 0; pass < 2; pass++) {
+  const maxPasses = opts.responseJson ? 4 : 3;
+  for (let pass = 0; pass < maxPasses; pass++) {
     const cut = opts.responseJson
-      ? result.finishReason === 'length'
-      : result.finishReason === 'length' || (!result.finishReason && truncatedHtml(result.content));
+      ? result.finishReason === 'length' || recoveredFromDrop || isIncompleteJson(result.content)
+      : result.finishReason === 'length' ||
+        recoveredFromDrop ||
+        (!result.finishReason && truncatedHtml(result.content));
     if (!cut) break;
+    // Avoid wasting a continuation call if a recovered partial JSON is already complete & valid.
+    if (opts.responseJson && recoveredFromDrop && !isIncompleteJson(result.content)) break;
+    recoveredFromDrop = false;
     const followInstruction = opts.responseJson
       ? 'LANJUTKAN JSON tepat dari karakter terakhir di atas agar menjadi JSON valid utuh. Jangan ulangi bagian sebelumnya, jangan buka blok kode, jangan tambah komentar.'
       : 'LANJUTKAN HTML tepat dari karakter terakhir di atas. Jangan ulangi bagian sebelumnya, jangan buka blok kode, jangan tambah komentar pembuka.';
-    const follow = await chatWithFallback(cfg, {
-      messages: [
-        ...opts.messages,
-        { role: 'assistant', content: result.content },
-        { role: 'user', content: followInstruction },
-      ],
-      maxTokens: opts.maxTokens,
-      model: result.modelUsed || opts.model,
-      responseJson: false,
-      signal: opts.signal,
-      onDelta: opts.onDelta,
-    });
+    let follow: ChatResult;
+    try {
+      follow = await chatWithFallback(cfg, {
+        messages: [
+          ...opts.messages,
+          { role: 'assistant', content: result.content },
+          { role: 'user', content: followInstruction },
+        ],
+        maxTokens: opts.maxTokens,
+        model: result.modelUsed || opts.model,
+        responseJson: false,
+        signal: opts.signal,
+        onDelta: opts.onDelta,
+      });
+    } catch (err) {
+      if (err instanceof PartialStreamError) {
+        follow = err.partial;
+        recoveredFromDrop = true;
+      } else {
+        // If we already recovered valid JSON/HTML before a failed continuation, stop cleanly.
+        if (opts.responseJson && !isIncompleteJson(result.content)) break;
+        throw err;
+      }
+    }
     result = {
       ...result,
       content: result.content + follow.content,

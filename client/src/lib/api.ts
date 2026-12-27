@@ -146,6 +146,8 @@ export interface RouterConfigRow {
 }
 export interface JobRow {
   id: string;
+  projectId?: string | null;
+  screenId?: string | null;
   jobType: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   modelUsed: string | null;

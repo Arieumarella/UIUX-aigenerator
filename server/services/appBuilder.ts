@@ -297,6 +297,37 @@ export function startAppStepRebuild(projectId: string, stepKey: AppStepKey): App
   return state;
 }
 
+/** Resume a failed or cancelled in-memory build from the first incomplete step, keeping finished steps intact. */
+export function resumeAppBuild(projectId: string): AppBuildState {
+  const existing = builds.get(projectId);
+  if (!existing) {
+    throw new Error('Tidak ada state build sebelumnya di server. Klik Mulai Build untuk membangun dari awal.');
+  }
+  if (existing.state.status === 'running') return existing.state;
+  const remaining = existing.state.steps
+    .filter((s) => s.status !== 'done')
+    .map((s) => s.key);
+  if (!remaining.length) {
+    throw new Error('Semua tahap build sudah selesai.');
+  }
+
+  existing.state.status = 'running';
+  existing.state.error = undefined;
+  existing.state.currentStep = `Melanjutkan dari ${STEP_TITLE[remaining[0]]}…`;
+  for (const s of existing.state.steps) {
+    if (s.status !== 'done') {
+      s.status = 'pending';
+      s.error = undefined;
+    }
+  }
+  existing.state.updatedAt = nowMs();
+
+  const ctrl = new AbortController();
+  controllers.set(projectId, ctrl);
+  queueMicrotask(() => runAppBuild(existing, existing.state.presetId, remaining, ctrl.signal, ctrl));
+  return existing.state;
+}
+
 export function startAppWarningFix(projectId: string): AppBuildState {
   const existing = builds.get(projectId);
   if (existing?.state.status === 'running') return existing.state;
@@ -552,22 +583,33 @@ export function updateAppBuildFile(
 }
 
 function parseFiles(raw: unknown): { files: CompiledFile[]; dropped: number } {
-  const list = Array.isArray(raw) ? raw : [];
   const files: CompiledFile[] = [];
   let dropped = 0;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const filePath = safeRepoPath(k);
+      if (!filePath || typeof v !== 'string' || !v.trim()) {
+        dropped++;
+        continue;
+      }
+      files.push({ path: filePath, content: v });
+    }
+    return { files, dropped };
+  }
+  const list = Array.isArray(raw) ? raw : [];
   for (const item of list) {
     if (!item || typeof item !== 'object') {
       dropped++;
       continue;
     }
     const entry = item as Record<string, unknown>;
-    const filePath = safeRepoPath(entry.path ?? entry.file ?? entry.name);
-    const content = typeof entry.content === 'string' ? entry.content : '';
-    if (!filePath || !content.trim()) {
+    const filePath = safeRepoPath(entry.path ?? entry.file ?? entry.filePath ?? entry.file_path ?? entry.name);
+    const contentRaw = typeof entry.content === 'string' ? entry.content : typeof entry.code === 'string' ? entry.code : '';
+    if (!filePath || !contentRaw.trim()) {
       dropped++;
       continue;
     }
-    files.push({ path: filePath, content });
+    files.push({ path: filePath, content: contentRaw });
   }
   return { files, dropped };
 }
@@ -849,7 +891,7 @@ async function runAppBuild(
   const projectId = state.projectId;
   const preset = getAppPreset(presetId);
   const cfg = getRouterConfig();
-  const maxTokens = Math.max(24576, cfg.maxTokens);
+  const maxTokens = Math.max(16384, cfg.maxTokens);
   let promptTokens = 0;
   let completionTokens = 0;
 
@@ -938,28 +980,55 @@ async function runAppBuild(
       }
 
       const system = composeSystemPrompt(jobType, projectId);
-      const { clean, result } = await runChatWithContinue(cfg, {
-        model: pickModelForJob(jobType, cfg),
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: userPrompt },
-        ],
-        responseJson: true,
-        maxTokens,
-        signal,
-      });
-      promptTokens += result.promptTokens;
-      completionTokens += result.completionTokens;
+      let files: CompiledFile[] = [];
+      let dropped = 0;
+      let lastStepErr: unknown;
+      for (let stepAttempt = 0; stepAttempt < 2; stepAttempt++) {
+        if (signal.aborted) break;
+        const attemptPrompt =
+          stepAttempt === 0
+            ? userPrompt
+            : `${userPrompt}\n\nIMPORTANT RETRY: Your previous output was truncated, empty, or invalid JSON. Output ONLY a single complete valid JSON object {"files":[{"path":"...","content":"..."}]} with no markdown fences or extra text.`;
+        try {
+          const { clean, result } = await runChatWithContinue(cfg, {
+            model: pickModelForJob(jobType, cfg),
+            messages: [
+              { role: 'system', content: system },
+              { role: 'user', content: attemptPrompt },
+            ],
+            responseJson: true,
+            maxTokens,
+            signal,
+          });
+          promptTokens += result.promptTokens;
+          completionTokens += result.completionTokens;
+          if (signal.aborted) break;
 
-      let parsed: { files?: unknown } = {};
-      try {
-        parsed = extractJson<{ files?: unknown }>(clean);
-      } catch {
-        throw new Error(`Output ${STEP_TITLE[step.key]} bukan JSON valid (kemungkinan terpotong). Coba lagi.`);
+          let parsed: { files?: unknown } = {};
+          try {
+            parsed = extractJson<{ files?: unknown }>(clean);
+          } catch {
+            throw new Error(`Output ${STEP_TITLE[step.key]} bukan JSON valid (kemungkinan terpotong). Coba lagi.`);
+          }
+          const parsedRes = parseFiles(parsed.files);
+          if (!parsedRes.files.length) {
+            throw new Error(`Tidak ada file yang dihasilkan untuk ${STEP_TITLE[step.key]}`);
+          }
+          files = parsedRes.files;
+          dropped = parsedRes.dropped;
+          lastStepErr = undefined;
+          break;
+        } catch (stepErr) {
+          lastStepErr = stepErr;
+          if (signal.aborted) throw stepErr;
+          if (stepAttempt === 1) throw stepErr;
+          state.currentStep = `${STEP_TITLE[step.key]} (mencoba ulang…)`;
+          state.updatedAt = nowMs();
+        }
       }
-      const { files, dropped } = parseFiles(parsed.files);
+      if (signal.aborted) break;
+      if (lastStepErr) throw lastStepErr;
       if (dropped > 0) state.warnings.push(`${STEP_TITLE[step.key]}: ${dropped} file tidak valid dilewati`);
-      if (!files.length) throw new Error(`Tidak ada file yang dihasilkan untuk ${STEP_TITLE[step.key]}`);
 
       mergeFiles(runtime, step.key, profile.ownership, files);
       step.fileCount = files.length;

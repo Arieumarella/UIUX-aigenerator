@@ -157,6 +157,8 @@ export default function Workspace() {
     setInspectedEl(null);
     setPendingPin(null);
     setDirectEdit(null);
+    canvas.setLintIssues([]);
+    canvas.setHighlight(null);
   }, [activeScreen?.id]);
 
   useEffect(() => {
@@ -904,19 +906,26 @@ export default function Workspace() {
 
   const applyPatches = useMutation({
     mutationFn: (jobId: string) =>
-      api.post<{ applied: string[]; skipped: string[]; syncedScreens?: number }>('/api/ai/apply-patches', {
+      api.post<{ mode?: 'patches' | 'full_html'; applied: string[]; skipped: string[]; syncedScreens?: number }>('/api/ai/apply-patches', {
         screenId: activeScreen?.id,
         jobId,
       }),
-    onSuccess: (r) => {
+    onSuccess: (r, jobId) => {
+      canvas.setLintIssues([]);
+      canvas.setHighlight(null);
+      if (jobDone?.id === jobId) setJobDone(null);
       qc.invalidateQueries({ queryKey: ['screens', projectId] });
       qc.invalidateQueries({ queryKey: ['comments', projectId] });
       qc.invalidateQueries({ queryKey: ['snaps', activeScreen?.id] });
-      toast.success(
-        `Patch diterapkan: ${r.applied.length}${r.skipped.length ? `, dilewati: ${r.skipped.length}` : ''}${
-          r.syncedScreens ? ` · sinkron ke ${r.syncedScreens} screen lain` : ''
-        }`,
-      );
+      if (r.mode === 'full_html') {
+        toast.success('Auto-fix HTML penuh diterapkan — memeriksa ulang lint…');
+      } else {
+        toast.success(
+          `Patch diterapkan: ${r.applied.length}${r.skipped.length ? `, dilewati: ${r.skipped.length}` : ''}${
+            r.syncedScreens ? ` · sinkron ke ${r.syncedScreens} screen lain` : ''
+          }`,
+        );
+      }
     },
     onError: (e: Error) => toast.error(`Gagal menerapkan patch: ${e.message}`),
   });

@@ -248,17 +248,25 @@ Rules:
 - Only include patches for elements that exist in the HTML above. Never touch unrelated elements.`;
 }
 
-export function AUTOFIX_PROMPT(title: string, html: string, issues: unknown): string {
-  return `Fix the following design linter/runtime issues on screen "${title}".
+export function AUTOFIX_PROMPT(title: string, html: string, issues: unknown, manifest = ''): string {
+  return `Fix ALL of the following design linter/runtime issues on screen "${title}".
 
 CURRENT HTML:
-${html.slice(0, 24000)}
+${html.slice(0, 48000)}
 
 LINT ISSUES:
 ${JSON.stringify(issues, null, 2).slice(0, 6000)}
+${manifest ? `\nUPLOADED ASSETS (use these exact URLs when fixing broken-image):\n${manifest}\n` : ''}
+Fix rules by issue kind:
+- "overflow": eliminate horizontal overflow at mobile & desktop widths by adding overflow-x-hidden on the page wrapper, min-w-0 on flex/grid children, w-full max-w-full instead of rigid wide fixed widths, overflow-x-auto wrappers around wide tables, and break-words on long text/URLs.
+- "broken-image": replace broken/missing <img src="..."> with a matching uploaded asset URL above if relevant; otherwise replace the <img> with a clean styled placeholder container (<div class="... flex items-center justify-center bg-slate-100 text-slate-400"><i data-lucide="image" class="w-6 h-6"></i></div>). NEVER use data:image/svg+xml (stripped by sanitizer) or random external image URLs.
+- "runtime" (Lucide icon not rendered): replace the invalid data-lucide="..." name with a valid standard Lucide icon name (e.g. layout-dashboard, settings, users, search, check, alert-circle, file-text, home, bell, arrow-right, image, star, shopping-cart).
 
-Fix root causes cleanly (prefer adding min-w-0/overflow handling/contrast-compliant token classes) while keeping data-uid attributes intact.
-Return STRICT JSON only: {"patches":[{"target_uid":"...","action":"replace_outer_html","html":"...","summary":"fix description"}]}`;
+Return STRICT JSON only (choose ONE mode):
+- If EVERY issue targets an element whose exact data-uid attribute ALREADY exists in CURRENT HTML above:
+  {"mode":"patches","patches":[{"target_uid":"existing-data-uid","action":"replace_outer_html","html":"<complete fixed element HTML preserving data-uid/data-shared-part/data-nav>","summary":"fix description"}]}
+- If ANY issue is page-level (e.g. horizontal overflow), targets an element WITHOUT a matching data-uid in CURRENT HTML above, or requires updating multiple wrappers:
+  {"mode":"full_html","html":"<complete fixed <body> inner HTML, no <html>/<head>/scripts/fences>","summary":"fix description"}`;
 }
 
 export function CHAT_EDIT_PROMPT(

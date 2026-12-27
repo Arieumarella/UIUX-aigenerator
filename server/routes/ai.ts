@@ -115,6 +115,7 @@ const NEEDS_ASSET_MANIFEST = new Set<JobType>([
   'generate_screen',
   'vision_to_ui',
   'apply_comments',
+  'autofix',
   'chat_edit',
 ]);
 
@@ -363,7 +364,12 @@ aiRoutes.post('/start', async (c) => {
       const rawIssues = Array.isArray(input.issues) ? input.issues : parseJsonArray(screen.lintReportJson);
       const issues = rawIssues;
       if (!issues.length) return c.json({ error: 'No lint issues recorded' }, 400);
-      messages = [{ role: 'user', content: AUTOFIX_PROMPT(screen.title, screen.htmlContent, issues) }];
+      messages = [
+        {
+          role: 'user',
+          content: AUTOFIX_PROMPT(screen.title, screen.htmlContent, issues, assetManifestFor(screen.projectId)),
+        },
+      ];
       break;
     }
     case 'chat_edit': {
@@ -528,7 +534,7 @@ aiRoutes.post('/start', async (c) => {
   }
 
   const maxTokens = MULTI_OUTPUT.has(jobType)
-    ? Math.max(24576, cfg.maxTokens)
+    ? Math.max(16384, cfg.maxTokens)
     : BIG_OUTPUT.has(jobType)
       ? Math.max(12288, cfg.maxTokens)
       : undefined;
@@ -556,10 +562,10 @@ aiRoutes.post('/apply-patches', async (c) => {
     return c.json({ error: 'Job ini milik screen/project lain' }, 400);
   }
 
-  let result: { patches?: PatchOp[] };
+  let result: { mode?: string; patches?: PatchOp[]; html?: string; summary?: string };
   try {
     const parsed = extractJson<unknown>(job.resultJson);
-    result = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { patches?: PatchOp[] }) : {};
+    result = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as typeof result) : {};
   } catch {
     return c.json({ error: 'Invalid AI JSON output' }, 500);
   }
@@ -569,31 +575,58 @@ aiRoutes.post('/apply-patches', async (c) => {
   const applied: string[] = [];
   const skipped: string[] = [];
   const appliedDetails: { uid: string; html: string; sharedPart: string | null }[] = [];
+  let fullHtmlApplied = false;
 
-  for (const op of ops) {
-    if (!op || typeof op !== 'object' || op.action !== 'replace_outer_html' || typeof op.target_uid !== 'string' || !op.target_uid) continue;
-    if (typeof op.html !== 'string') continue;
-    const safeOpHtml = sanitizeAiHtml(op.html);
-    const res = replaceElementByUid(html, op.target_uid, safeOpHtml);
-    if (res.found) {
-      html = res.html;
-      applied.push(op.target_uid);
-      appliedDetails.push({ uid: op.target_uid, html: safeOpHtml, sharedPart: res.sharedPart });
-    } else {
-      skipped.push(op.target_uid);
+  if (result.mode !== 'full_html') {
+    for (const op of ops) {
+      if (!op || typeof op !== 'object' || typeof op.target_uid !== 'string' || !op.target_uid) continue;
+      if (op.action && op.action !== 'replace_outer_html' && op.action !== 'replace') continue;
+      if (typeof op.html !== 'string' || !op.html.trim()) continue;
+      const safeOpHtml = sanitizeAiHtml(op.html);
+      const res = replaceElementByUid(html, op.target_uid, safeOpHtml);
+      if (res.found) {
+        html = res.html;
+        applied.push(op.target_uid);
+        appliedDetails.push({ uid: op.target_uid, html: safeOpHtml, sharedPart: res.sharedPart });
+      } else {
+        skipped.push(op.target_uid);
+      }
     }
+  }
+
+  // Support full_html mode for autofix (handles page-level overflow & elements missing DB data-uid).
+  if (
+    job.jobType === 'autofix' &&
+    applied.length === 0 &&
+    typeof result.html === 'string' &&
+    result.html.trim().length > 20
+  ) {
+    html = sanitizeAiHtml(result.html.trim());
+    fullHtmlApplied = true;
+  }
+
+  if (!fullHtmlApplied && applied.length === 0) {
+    return c.json(
+      {
+        error:
+          skipped.length > 0
+            ? `Tidak ada patch yang cocok (${skipped.length} target_uid tidak ditemukan di HTML screen). Jalankan ulang Auto-Fix Masalah Lint.`
+            : 'Output AI tidak berisi perubahan HTML/patch yang valid. Jalankan ulang Auto-Fix Masalah Lint.',
+      },
+      400,
+    );
   }
 
   const globalSyncTargets: { uid: string; html: string; sharedPart: string | null }[] = [];
   let syncedScreens = 0;
   sqlite.transaction(() => {
-    if (body?.snapshot !== false && applied.length) {
+    if (body?.snapshot !== false && (applied.length || fullHtmlApplied)) {
       db.insert(screenSnapshots)
         .values({
           id: crypto.randomUUID(),
           screenId: screen.id,
           versionNumber: nextSnapshotVersion(screen.id),
-          label: 'before AI patch',
+          label: job.jobType === 'autofix' ? 'before AI lint fix' : 'before AI patch',
           htmlContent: screen.htmlContent,
           statesJson: screen.statesJson,
           createdAt: nowMs(),
@@ -601,7 +634,14 @@ aiRoutes.post('/apply-patches', async (c) => {
         .run();
     }
 
-    db.update(screens).set({ htmlContent: html, updatedAt: nowMs() }).where(eq(screens.id, screen.id)).run();
+    db.update(screens)
+      .set({
+        htmlContent: html,
+        ...(job.jobType === 'autofix' ? { lintReportJson: '[]' } : {}),
+        updatedAt: nowMs(),
+      })
+      .where(eq(screens.id, screen.id))
+      .run();
 
     if (applied.length) {
       const screenComments = db.select().from(comments).where(eq(comments.screenId, screen.id)).all();
@@ -657,7 +697,7 @@ aiRoutes.post('/apply-patches', async (c) => {
   })();
 
   ensureProjectDna(screen.projectId);
-  return c.json({ ok: true, applied, skipped, syncedScreens });
+  return c.json({ ok: true, mode: fullHtmlApplied ? 'full_html' : 'patches', applied, skipped, syncedScreens });
 });
 
 // POST /api/ai/apply-chat — apply completed chat_edit job, create any requested new screens & record messages

@@ -265,6 +265,20 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
     }
   };
 
+  const resumeBuild = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/api/app/${projectId}/resume`);
+      await refetch();
+      setTab('files');
+      toast.info('Melanjutkan build dari tahap yang gagal…');
+    } catch (e) {
+      toast.error(`Gagal melanjutkan build: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const fixWarnings = async () => {
     setBusy(true);
     try {
@@ -843,6 +857,16 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
             {building && (
               <button type="button" className="kf-btn-outline !py-1.5 !px-3 !text-xs" onClick={cancelBuild}>
                 <XCircle className="w-3.5 h-3.5" /> Batalkan
+              </button>
+            )}
+            {!building && (buildState?.status === 'failed' || buildState?.status === 'cancelled') && doneSteps > 0 && (
+              <button
+                type="button"
+                className="kf-btn-outline !py-1.5 !px-3 !text-xs"
+                disabled={busy}
+                onClick={resumeBuild}
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Lanjutkan Build
               </button>
             )}
             {previewPages.length > 0 && tab !== 'preview' && (

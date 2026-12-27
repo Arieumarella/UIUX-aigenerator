@@ -877,7 +877,9 @@ function AiTab({
             </span>
           </div>
 
-          {canEdit && (done.jobType === 'apply_comments' || done.jobType === 'autofix') && (
+          {canEdit &&
+            (done.jobType === 'apply_comments' || done.jobType === 'autofix') &&
+            (!done.screenId || done.screenId === screen?.id) && (
             <button
               type="button"
               className="kf-btn-primary w-full !py-2 !text-xs"
