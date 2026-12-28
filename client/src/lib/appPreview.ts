@@ -277,44 +277,159 @@ function stripJsxEventHandlers(src: string): string {
   return out;
 }
 
+/** Linear-time scanner for `<Tag ...>` that respects quotes and `{...}` braces (zero ReDoS backtracking). */
+function readOpenTagEnd(src: string, openLtIdx: number): { endIdx: number; selfClosing: boolean } | null {
+  let i = openLtIdx + 1;
+  let quote: string | null = null;
+  let braceDepth = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      if (braceDepth > 0) braceDepth--;
+      i++;
+      continue;
+    }
+    if (ch === '>' && braceDepth === 0) {
+      const before = src.slice(openLtIdx, i).trimEnd();
+      return { endIdx: i + 1, selfClosing: before.endsWith('/') };
+    }
+    i++;
+  }
+  return null;
+}
+
+function findMatchingCloseTag(src: string, fromIdx: number, tagName: string): { openStart: number; closeEnd: number } | null {
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}>`;
+  let depth = 1;
+  let pos = fromIdx;
+  while (pos < src.length) {
+    const nextOpen = src.indexOf(openToken, pos);
+    const nextClose = src.indexOf(closeToken, pos);
+    if (nextClose === -1) return null;
+    if (nextOpen !== -1 && nextOpen < nextClose) {
+      const after = src[nextOpen + openToken.length] || '';
+      if (/[\s/>]/.test(after)) {
+        const tag = readOpenTagEnd(src, nextOpen);
+        if (!tag) return null;
+        if (!tag.selfClosing) depth++;
+        pos = tag.endIdx;
+        continue;
+      }
+      pos = nextOpen + openToken.length;
+      continue;
+    }
+    depth--;
+    if (depth === 0) {
+      return { openStart: nextClose, closeEnd: nextClose + closeToken.length };
+    }
+    pos = nextClose + closeToken.length;
+  }
+  return null;
+}
+
+function expandPascalComponents(
+  src: string,
+  opts: {
+    onWrapper?: (compName: string, attrs: string, innerChildren: string) => string | null;
+    onSelfClosing?: (compName: string, attrs: string) => string | null;
+  },
+): string {
+  let out = '';
+  let pos = 0;
+  while (pos < src.length) {
+    const lt = src.indexOf('<', pos);
+    if (lt === -1) {
+      out += src.slice(pos);
+      break;
+    }
+    out += src.slice(pos, lt);
+    const m = src.slice(lt, lt + 64).match(/^<([A-Z][A-Za-z0-9]*)(?=[\s/>])/);
+    if (!m) {
+      out += '<';
+      pos = lt + 1;
+      continue;
+    }
+    const compName = m[1];
+    const tag = readOpenTagEnd(src, lt);
+    if (!tag) {
+      out += '<';
+      pos = lt + 1;
+      continue;
+    }
+    const rawAttrSlice = src.slice(lt + 1 + compName.length, tag.endIdx - (tag.selfClosing ? 2 : 1));
+    if (tag.selfClosing) {
+      const rep = opts.onSelfClosing ? opts.onSelfClosing(compName, rawAttrSlice) : null;
+      out += rep !== null ? rep : src.slice(lt, tag.endIdx);
+      pos = tag.endIdx;
+      continue;
+    }
+    const close = opts.onWrapper ? findMatchingCloseTag(src, tag.endIdx, compName) : null;
+    if (!close) {
+      out += src.slice(lt, tag.endIdx);
+      pos = tag.endIdx;
+      continue;
+    }
+    const inner = src.slice(tag.endIdx, close.openStart);
+    const rep = opts.onWrapper!(compName, rawAttrSlice, inner);
+    out += rep !== null ? rep : src.slice(lt, close.closeEnd);
+    pos = close.closeEnd;
+  }
+  return out;
+}
+
 function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[]): string {
   let jsx = extractBalancedReturnJsx(file.content);
   if (!jsx) return '';
 
-  // Inline layout/wrapper components (<AppLayout>...</AppLayout>) replacing {children}
+  // Inline layout/wrapper components (<AppLayout>...</AppLayout>) replacing {children} (linear O(N), 2 passes)
   for (let pass = 0; pass < 2; pass++) {
-    jsx = jsx.replace(
-      /<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*)>([\s\S]*?)<\/\1>/g,
-      (full, compName: string, attrs: string, innerChildren: string) => {
-        if (attrs.trimEnd().endsWith('/')) return full;
-        if (compName === 'Link' || compName === 'NavLink') return full;
+    jsx = expandPascalComponents(jsx, {
+      onWrapper: (compName, _attrs, innerChildren) => {
+        if (compName === 'Link' || compName === 'NavLink') return null;
         const compFile = findLocalComponentFile(allFiles, compName, file.path);
         if (!compFile) return innerChildren;
         const compJsx = extractBalancedReturnJsx(compFile.content);
         if (!compJsx || !/\{\s*children\s*\}/.test(compJsx)) return innerChildren;
         return compJsx.replace(/\{\s*children\s*\}/g, innerChildren);
       },
-    );
+    });
   }
 
-  // Inline local self-closing components (<Navbar />, <Sidebar />) or convert Lucide icon tags to <i data-lucide="...">
-  // Run 2 passes so icons nested inside an inlined <Navbar /> or <Sidebar /> are converted too.
+  // Inline local self-closing components (<Navbar />, <Sidebar />) or convert Lucide icon tags (2 passes for nesting)
   for (let pass = 0; pass < 2; pass++) {
-    jsx = jsx.replace(
-      /<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*?)\/>/g,
-      (_m, compName: string, attrs: string) => {
+    jsx = expandPascalComponents(jsx, {
+      onSelfClosing: (compName, attrs) => {
         const compFile = findLocalComponentFile(allFiles, compName, file.path);
         if (compFile) {
           const inner = extractBalancedReturnJsx(compFile.content);
           if (inner) return inner;
         }
-        // Treat unmatched PascalCase self-closing tags as Lucide icon components
         const classMatch = attrs.match(/\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)'|\{`([^`]*)`\})/);
         const iconCls = classMatch ? (classMatch[1] ?? classMatch[2] ?? extractStaticTemplateClasses(classMatch[3] || '')) : 'w-4 h-4';
         const iconName = toKebabCase(compName.replace(/Icon$/, ''));
         return `<i data-lucide="${iconName}" class="${iconCls}"></i>`;
       },
-    );
+    });
   }
 
   // Convert template-literal className={`...`} and inline style={{...}} before generic {expr} stripping
@@ -470,20 +585,67 @@ function stripBareTagShorthands(src: string): string {
   );
 }
 
+function replaceLinearSvelteBlock(
+  src: string,
+  kind: 'if' | 'each',
+  transform: (inner: string) => string,
+): string {
+  const openRe = kind === 'if' ? /\{#if\b[^{}]*\}/g : /\{#each\b[^{}]*\}/g;
+  const openTag = kind === 'if' ? '{#if' : '{#each';
+  const closeTag = kind === 'if' ? '{/if}' : '{/each}';
+  let out = '';
+  let pos = 0;
+  while (pos < src.length) {
+    openRe.lastIndex = pos;
+    const m = openRe.exec(src);
+    if (!m) {
+      out += src.slice(pos);
+      break;
+    }
+    out += src.slice(pos, m.index);
+    const startInner = m.index + m[0].length;
+    let depth = 1;
+    let scan = startInner;
+    let firstElseAtDepth1 = -1;
+    let closeAt = -1;
+    while (scan < src.length) {
+      const nextOpen = src.indexOf(openTag, scan);
+      const nextClose = src.indexOf(closeTag, scan);
+      const nextElse = depth === 1 && firstElseAtDepth1 === -1 ? src.indexOf('{:else', scan) : -1;
+      if (nextClose === -1) break;
+      if (nextOpen !== -1 && nextOpen < nextClose && (nextElse === -1 || nextOpen < nextElse)) {
+        depth++;
+        scan = nextOpen + openTag.length;
+        continue;
+      }
+      if (nextElse !== -1 && nextElse < nextClose) {
+        firstElseAtDepth1 = nextElse;
+        scan = nextElse + 6;
+        continue;
+      }
+      depth--;
+      if (depth === 0) {
+        closeAt = nextClose;
+        break;
+      }
+      scan = nextClose + closeTag.length;
+    }
+    if (closeAt === -1) {
+      out += src.slice(m.index, startInner);
+      pos = startInner;
+      continue;
+    }
+    const primaryEnd = firstElseAtDepth1 !== -1 ? firstElseAtDepth1 : closeAt;
+    const inner = replaceLinearSvelteBlock(src.slice(startInner, primaryEnd), kind, transform);
+    out += transform(inner);
+    pos = closeAt + closeTag.length;
+  }
+  return out;
+}
+
 function applySvelteControlFlow(src: string): string {
-  return src
-    .replace(
-      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{:else\}(?:(?!\{#each\b)[\s\S])*?\{\/each\}/g,
-      (_m, inner: string) => repeatBlock(inner, 2),
-    )
-    .replace(
-      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{\/each\}/g,
-      (_m, inner: string) => repeatBlock(inner, 2),
-    )
-    .replace(
-      /\{#if\b[^{}]*\}((?:(?!\{#if\b)[\s\S])*?)\{:else(?:\s+if\b[^{}]*)?\}(?:(?!\{#if\b)[\s\S])*?\{\/if\}/g,
-      '$1',
-    );
+  const afterEach = replaceLinearSvelteBlock(src, 'each', (inner) => repeatBlock(inner, 2));
+  return replaceLinearSvelteBlock(afterEach, 'if', (inner) => inner);
 }
 
 function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[], depth = 0): string {
@@ -517,27 +679,27 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFil
     .replace(/\{@render\s+[^}]*\}/g, '')
     .replace(/\{@html\s+([^}]*)\}/g, (_m, expr: string) => sampleForExpr(expr));
 
-  // Inline local Svelte/Vue components (<Navbar />, <Sidebar />) or convert Lucide icon tags (2 passes for nesting)
+  // Inline local Svelte/Vue components (<Navbar />, <Sidebar />) or convert Lucide icon tags (linear O(N), 2 passes)
   for (let pass = 0; pass < 2; pass++) {
-    if (depth < 2) {
-      tpl = tpl.replace(
-        /<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*)>([\s\S]*?)<\/\1>/g,
-        (full, compName: string, attrs: string, innerChildren: string) => {
-          if (attrs.trimEnd().endsWith('/') || compName === 'RouterLink') return full;
-          const compFile = findLocalComponentFile(allFiles, compName, file.path);
-          if (!compFile) return innerChildren;
-          const compTpl = renderVueOrSvelteToHtml(compFile, allFiles, depth + 1);
-          const slotRe = /<slot(?:\s[^>]*)?(?:\/>|>\s*<\/slot>)|\{@render\s+children(?:\?\.)?\(\s*\)\s*\}/;
-          return slotRe.test(compTpl) ? compTpl.replace(slotRe, innerChildren) : compTpl;
-        },
-      );
-    }
-    tpl = tpl.replace(/<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*?)\/>/g, (_m, compName: string, attrs: string) => {
-      const compFile = depth < 2 ? findLocalComponentFile(allFiles, compName, file.path) : undefined;
-      if (compFile) return renderVueOrSvelteToHtml(compFile, allFiles, depth + 1);
-      const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/);
-      const iconCls = classMatch ? (classMatch[1] ?? classMatch[2]) : 'w-4 h-4';
-      return `<i data-lucide="${toKebabCase(compName.replace(/Icon$/, ''))}" class="${iconCls}"></i>`;
+    tpl = expandPascalComponents(tpl, {
+      onWrapper:
+        depth < 2
+          ? (compName, _attrs, innerChildren) => {
+              if (compName === 'RouterLink') return null;
+              const compFile = findLocalComponentFile(allFiles, compName, file.path);
+              if (!compFile) return innerChildren;
+              const compTpl = renderVueOrSvelteToHtml(compFile, allFiles, depth + 1);
+              const slotRe = /<slot(?:\s[^>]*)?(?:\/>|>\s*<\/slot>)|\{@render\s+children(?:\?\.)?\(\s*\)\s*\}/;
+              return slotRe.test(compTpl) ? compTpl.replace(slotRe, innerChildren) : compTpl;
+            }
+          : undefined,
+      onSelfClosing: (compName, attrs) => {
+        const compFile = depth < 2 ? findLocalComponentFile(allFiles, compName, file.path) : undefined;
+        if (compFile) return renderVueOrSvelteToHtml(compFile, allFiles, depth + 1);
+        const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/);
+        const iconCls = classMatch ? (classMatch[1] ?? classMatch[2]) : 'w-4 h-4';
+        return `<i data-lucide="${toKebabCase(compName.replace(/Icon$/, ''))}" class="${iconCls}"></i>`;
+      },
     });
   }
 

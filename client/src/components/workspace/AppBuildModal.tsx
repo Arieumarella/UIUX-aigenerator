@@ -141,11 +141,19 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
   }, [activeFile?.path]);
 
   const previewPages = useMemo(
-    () => buildAppPreviewPages(generatedFiles, screens, parsedSpec || appState?.spec || null, assets),
-    [generatedFiles, screens, parsedSpec, appState?.spec, assets],
+    () => (tab === 'preview' ? buildAppPreviewPages(generatedFiles, screens, parsedSpec || appState?.spec || null, assets) : []),
+    [tab, generatedFiles, screens, parsedSpec, appState?.spec, assets],
   );
 
-  const generatedRootCss = useMemo(() => extractSafeCssVarsFromFiles(generatedFiles), [generatedFiles]);
+  const hasPreviewContent = useMemo(
+    () => generatedFiles.length > 0 || screens.some((s) => Boolean(s.htmlContent?.trim())),
+    [generatedFiles.length, screens],
+  );
+
+  const generatedRootCss = useMemo(
+    () => (tab === 'preview' ? extractSafeCssVarsFromFiles(generatedFiles) : ''),
+    [tab, generatedFiles],
+  );
 
   useEffect(() => {
     if (!previewPages.length) return;
@@ -577,7 +585,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-fg">{buildState.currentStep}</span>
                   <div className="flex items-center gap-3">
-                    {buildState.status === 'completed' && previewPages.length > 0 && (
+                    {buildState.status === 'completed' && hasPreviewContent && (
                       <button
                         type="button"
                         onClick={() => setTab('preview')}
@@ -1012,7 +1020,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
                 <RotateCcw className="w-3.5 h-3.5" /> Lanjutkan Build
               </button>
             )}
-            {previewPages.length > 0 && tab !== 'preview' && (
+            {hasPreviewContent && tab !== 'preview' && (
               <button
                 type="button"
                 className="kf-btn-outline !py-1.5 !px-3 !text-xs"

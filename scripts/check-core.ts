@@ -369,4 +369,21 @@ assert.ok(complexPages[0]?.codeHtml?.includes('DETAIL') && !complexPages[0]?.cod
 assert.ok(!complexPages[0]?.codeHtml?.includes('Sample Data'), 'spread {...rest} stripped cleanly');
 assert.ok(extractSafeCssVarsFromFiles(complexSvelteFiles).includes('--color-accent: #10b981;'), '@theme inline CSS vars extracted');
 
+// ReDoS / backtracking freeze check: unclosed PascalCase tags with long class strings must finish in <100ms
+const longClasses = 'flex items-center justify-between gap-3 px-4 py-2 rounded-xl border border-slate-200 bg-white shadow-sm text-sm font-medium';
+const redosSvelte = {
+  path: 'frontend/src/routes/slow/+page.svelte',
+  content: Array.from({ length: 40 }, () => `<Button variant="primary" class="${longClasses}" disabled>`).join('\n') + '<p>FAST</p>',
+};
+const redosJsx = {
+  path: 'src/pages/Slow.tsx',
+  content: `export default function Slow(){ return (<div>${Array.from({ length: 40 }, () => `<Card className="${longClasses}">`).join('')}<span>FAST_JSX</span></div>); }`,
+};
+const t0 = Date.now();
+const r1 = renderGeneratedFileToPreviewHtml(redosSvelte, [redosSvelte]);
+const r2 = renderGeneratedFileToPreviewHtml(redosJsx, [redosJsx]);
+const elapsed = Date.now() - t0;
+assert.ok(elapsed < 250, `preview parser must stay linear without ReDoS lag (took ${elapsed}ms)`);
+assert.ok(r1.includes('FAST') && r2.includes('FAST_JSX'));
+
 console.log('check-core: OK');
