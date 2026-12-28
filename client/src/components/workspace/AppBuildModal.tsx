@@ -334,6 +334,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
     try {
       await api.post(`/api/app/${projectId}/rebuild-step`, { step: stepKey });
       await refetch();
+      setTab('files');
       toast.info(`Membangun ulang tahap "${stepKey}"`);
     } catch (e) {
       toast.error(`Gagal membangun ulang tahap: ${(e as Error).message}`);
@@ -405,6 +406,10 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
   const totalSteps = buildState?.steps.length || 4;
 
   const isLegacyBuild = buildState?.status === 'completed' && (buildState.builderVersion ?? 1) < 2;
+  const isCanvasNewer =
+    buildState?.status === 'completed' &&
+    !isLegacyBuild &&
+    screens.some((s) => Boolean(s.htmlContent?.trim()) && (s.updatedAt || 0) > buildState.updatedAt);
 
   return (
     <div
@@ -865,13 +870,21 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
               </div>
             </div>
 
-            {/* Legacy build warning banner */}
-            {isLegacyBuild && !building && (
+            {/* Legacy or stale build warning banner */}
+            {(isLegacyBuild || isCanvasNewer) && !building && (
               <div className="px-4 py-2.5 border-b border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <p className="text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2 min-w-0">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>
-                    <b>Build lama terdeteksi:</b> kode frontend di project ini dibuat sebelum fitur port HTML Kanvas 1:1.
+                    {isLegacyBuild ? (
+                      <>
+                        <b>Build lama terdeteksi:</b> kode frontend di project ini dibuat sebelum fitur port HTML Kanvas 1:1.
+                      </>
+                    ) : (
+                      <>
+                        <b>Kanvas lebih baru dari hasil build:</b> ada screen Kanvas yang diubah setelah build terakhir.
+                      </>
+                    )}{' '}
                     Klik <b>Bangun Ulang Frontend</b> supaya tampilan <b>Kode Build</b> &amp; <b>Bandingkan</b> mengikuti Desain Kanvas.
                   </span>
                 </p>
@@ -916,7 +929,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
                     </div>
                     {compareCodeSrcDoc ? (
                       <iframe
-                        key={`cmp-code-${activePreviewPage.slug}-${previewDark}`}
+                        key={`cmp-code-${activePreviewPage.slug}-${previewDark}-${buildState?.jobId || ''}`}
                         title={`Build ${activePreviewPage.title}`}
                         sandbox="allow-scripts"
                         srcDoc={compareCodeSrcDoc}
@@ -946,7 +959,7 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
                     <span>{VP_WIDTH[previewViewport]}px</span>
                   </div>
                   <iframe
-                    key={`${activePreviewPage?.slug}-${previewSource}-${previewDark}`}
+                    key={`${activePreviewPage?.slug}-${previewSource}-${previewDark}-${buildState?.jobId || ''}`}
                     ref={previewIframeRef}
                     title={`Preview ${activePreviewPage?.title || 'App'}`}
                     sandbox="allow-scripts"

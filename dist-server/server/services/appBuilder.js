@@ -137,6 +137,7 @@ export function startAppBuild(projectId, presetId, options) {
         fileCount: 0,
         conflicts: [],
         warnings: [],
+        builderVersion: 2,
         updatedAt: nowMs(),
     };
     const runtime = { state, files: new Map(), owners: new Map() };
@@ -223,6 +224,7 @@ export function startAppStepRebuild(projectId, stepKey) {
         fileCount: files.size,
         conflicts: [],
         warnings: [],
+        builderVersion: stepKey === 'client' ? 2 : (prevState?.builderVersion ?? 1),
         updatedAt: nowMs(),
     };
     const runtime = { state, files, owners };
@@ -1274,10 +1276,11 @@ async function runAppBuild(runtime, presetId, targetSteps, signal, ctrl) {
             path: filePath,
             content,
         }));
+        const nextBuilderVersion = stepSet.has('client') || (state.builderVersion ?? 1) >= 2 ? 2 : 1;
         const jobId = crypto.randomUUID();
         const payload = {
             preset: presetId,
-            builderVersion: 2,
+            builderVersion: nextBuilderVersion,
             spec,
             steps: state.steps,
             files: compiled,
@@ -1301,7 +1304,7 @@ async function runAppBuild(runtime, presetId, targetSteps, signal, ctrl) {
         })
             .run();
         state.jobId = jobId;
-        state.builderVersion = 2;
+        state.builderVersion = nextBuilderVersion;
         state.conflicts = payload.conflicts;
         state.warnings = payload.warnings;
         state.status = 'completed';

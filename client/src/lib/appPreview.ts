@@ -444,8 +444,11 @@ function findSvelteKitLayouts(pagePath: string, allFiles: GeneratedFileItem[]): 
 
 function stripSvelteOrVueTemplate(raw: string): string {
   return raw
+    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '');
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/\{#snippet\b[\s\S]*?\{\/snippet\}/g, '')
+    .replace(/\{@(?:const|debug)\s+[^}]*\}/g, '');
 }
 
 function extractPrimaryBranchFromQuotedExprs(src: string): string {
@@ -461,10 +464,26 @@ function extractPrimaryBranchFromQuotedExprs(src: string): string {
 }
 
 function stripBareTagShorthands(src: string): string {
-  // Remove Svelte shorthand attributes like `<button {disabled}>` or `<input {id} {required} />`
+  // Remove Svelte shorthand attributes (`{disabled}`) and spread props (`{...rest}`) inside opening tags
   return src.replace(/<[a-zA-Z][^>]*>/g, (tag) =>
-    tag.replace(/\s+\{[a-zA-Z_$][a-zA-Z0-9_$]*\}(?=[\s/>])/g, ''),
+    tag.replace(/\s+\{(?:\.\.\.)?[a-zA-Z_$][a-zA-Z0-9_$.]*\}(?=[\s/>])/g, ''),
   );
+}
+
+function applySvelteControlFlow(src: string): string {
+  return src
+    .replace(
+      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{:else\}(?:(?!\{#each\b)[\s\S])*?\{\/each\}/g,
+      (_m, inner: string) => repeatBlock(inner, 2),
+    )
+    .replace(
+      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{\/each\}/g,
+      (_m, inner: string) => repeatBlock(inner, 2),
+    )
+    .replace(
+      /\{#if\b[^{}]*\}((?:(?!\{#if\b)[\s\S])*?)\{:else(?:\s+if\b[^{}]*)?\}(?:(?!\{#if\b)[\s\S])*?\{\/if\}/g,
+      '$1',
+    );
 }
 
 function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[], depth = 0): string {
@@ -478,23 +497,23 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFil
     tpl = stripSvelteOrVueTemplate(tpl);
   }
 
+  // Resolve control flow inside page first, then inside each ancestor layout BEFORE injecting children
+  tpl = applySvelteControlFlow(tpl);
+
   // Wrap SvelteKit +page.svelte with all ancestor +layout.svelte files (innermost -> root)
   if (depth === 0 && /(?:^|\/)\+page\.svelte$/i.test(file.path)) {
     const layouts = findSvelteKitLayouts(file.path, allFiles);
     const slotRe = /<slot(?:\s[^>]*)?(?:\/>|>\s*<\/slot>)|\{@render\s+children(?:\?\.)?\(\s*\)\s*\}/;
     for (const layoutFile of layouts) {
-      const layoutTpl = stripSvelteOrVueTemplate(layoutFile.content);
+      const layoutTpl = applySvelteControlFlow(stripSvelteOrVueTemplate(layoutFile.content));
       if (slotRe.test(layoutTpl)) {
         tpl = layoutTpl.replace(slotRe, tpl);
       }
     }
   }
 
-  // Strip Svelte 5 helper snippets, comments, and @const/@debug before expanding components
+  // Strip remaining @render / @html after layout injection
   tpl = tpl
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/\{#snippet\b[\s\S]*?\{\/snippet\}/g, '')
-    .replace(/\{@(?:const|debug)\s+[^}]*\}/g, '')
     .replace(/\{@render\s+[^}]*\}/g, '')
     .replace(/\{@html\s+([^}]*)\}/g, (_m, expr: string) => sampleForExpr(expr));
 
@@ -522,22 +541,8 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFil
     });
   }
 
-  // Handle flat Svelte {#each ...} ... {:else} ... {/each} (repeat primary branch 2x, drop empty branch)
-  tpl = tpl
-    .replace(
-      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{:else\}(?:(?!\{#each\b)[\s\S])*?\{\/each\}/g,
-      (_m, inner: string) => repeatBlock(inner, 2),
-    )
-    .replace(
-      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{\/each\}/g,
-      (_m, inner: string) => repeatBlock(inner, 2),
-    );
-
-  // Handle flat Svelte {#if ...} ... {:else ...} ... {/if} (keep primary branch only)
-  tpl = tpl.replace(
-    /\{#if\b[^{}]*\}((?:(?!\{#if\b)[\s\S])*?)\{:else(?:\s+if\b[^{}]*)?\}(?:(?!\{#if\b)[\s\S])*?\{\/if\}/g,
-    '$1',
-  );
+  // Handle flat Svelte control flow (safe second pass after component inlining)
+  tpl = applySvelteControlFlow(tpl);
 
   // Strip Vue directives + Svelte 4/5 brace event/binding attributes & bare shorthand props cleanly
   tpl = extractPrimaryBranchFromQuotedExprs(tpl);
@@ -585,12 +590,12 @@ export function renderGeneratedFileToPreviewHtml(
   return resolveLocalAssetUrls(html, assets);
 }
 
-/** Extract safe `:root` and Tailwind v4 `@theme` CSS variables from generated stylesheets for preview parity. */
+/** Extract safe `:root` and Tailwind v4 `@theme` / `@theme inline` CSS variables from generated stylesheets. */
 export function extractSafeCssVarsFromFiles(files: GeneratedFileItem[]): string {
   const chunks: string[] = [];
   for (const f of files) {
     if (!/(?:^|\/)(?:index|global|globals|app|main|tokens|theme|styles?)\.css$/i.test(f.path)) continue;
-    for (const m of f.content.matchAll(/(?::root|@theme)\s*\{([^}]*)\}/g)) {
+    for (const m of f.content.matchAll(/(?::root|@theme(?:\s+inline)?)\s*\{([^}]*)\}/g)) {
       const block = m[1]
         .replace(/@import[^;]*;/gi, '')
         .replace(/url\(['"]?(?:javascript:|vbscript:|data:(?!image\/(?:png|jpeg|jpg|webp|gif);base64,))[^)]*\)/gi, '')
@@ -695,7 +700,12 @@ export function buildAppPreviewPages(
       [...bySlug.values()].find((p) => {
         if (p.codeHtml) return false;
         const pSlug = p.slug.toLowerCase();
-        const pRoute = p.route.replace(/^\/+|\/+$/g, '').toLowerCase();
+        const pRoute = p.route
+          .replace(/^\/+|\/+$/g, '')
+          .replace(/[:[\]{}]/g, '')
+          .replace(/[^a-z0-9-]+/gi, '-')
+          .replace(/^-+|-+$/g, '')
+          .toLowerCase();
         if ((pRoute === '' || isRootAlias(pSlug)) && isRootAlias(fSlug)) return true;
         return fTokens.has(pSlug) || pSlug.split('-').includes(fSlug) || (pRoute && fSlug === pRoute);
       });

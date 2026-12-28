@@ -338,4 +338,35 @@ assert.ok(nestedPages[0]?.codeHtml?.includes('ROOT_NAV') && nestedPages[0]?.code
 assert.ok(nestedPages[0]?.codeHtml?.includes("class='p-2 bg-emerald-600'"), 'single-quoted dynamic class resolved');
 assert.ok(!nestedPages[0]?.codeHtml?.includes('Sample Data'), `bare {disabled} stripped cleanly: ${nestedPages[0]?.codeHtml}`);
 
+// Layout {#if} wrapping a page that also has {#if}, spread props {...rest}, @theme inline, and dynamic [id] route matching
+const complexSvelteFiles = [
+  {
+    path: 'frontend/src/routes/+layout.svelte',
+    content: '{#if user}<aside>AUTH_SIDEBAR</aside>{@render children()}{:else}<main>GUEST_FALLBACK</main>{/if}',
+  },
+  {
+    path: 'frontend/src/routes/products/[id]/+page.svelte',
+    content: '{#if product}<button {...rest} class="btn">DETAIL</button>{:else}<span>MISSING</span>{/if}',
+  },
+  {
+    path: 'frontend/src/app.css',
+    content: '@theme inline { --color-accent: #10b981; }',
+  },
+];
+const complexSpec = {
+  appName: 'Demo',
+  description: '',
+  preset: 'react-hono-pg' as const,
+  auth: { strategy: 'session' as const, roles: ['user'] },
+  entities: [],
+  endpoints: [],
+  pages: [{ slug: 'detail-produk', title: 'Detail Produk', route: '/products/:id', type: 'detail' as const }],
+};
+const complexPages = buildAppPreviewPages(complexSvelteFiles, [], complexSpec, parityAssets);
+assert.equal(complexPages[0]?.slug, 'detail-produk', 'dynamic [id] route matched spec /products/:id');
+assert.ok(complexPages[0]?.codeHtml?.includes('AUTH_SIDEBAR') && !complexPages[0]?.codeHtml?.includes('GUEST_FALLBACK'), 'layout {#if} kept primary branch cleanly despite inner page {#if}');
+assert.ok(complexPages[0]?.codeHtml?.includes('DETAIL') && !complexPages[0]?.codeHtml?.includes('MISSING'), 'page {#if} kept primary branch cleanly');
+assert.ok(!complexPages[0]?.codeHtml?.includes('Sample Data'), 'spread {...rest} stripped cleanly');
+assert.ok(extractSafeCssVarsFromFiles(complexSvelteFiles).includes('--color-accent: #10b981;'), '@theme inline CSS vars extracted');
+
 console.log('check-core: OK');
