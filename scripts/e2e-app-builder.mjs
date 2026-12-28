@@ -40,6 +40,7 @@ const SPEC = {
 
 const INFRA_PACKAGE = JSON.stringify({ name: 'generated-app', dependencies: { hono: '^4.8.5' } }, null, 2);
 let SLOW_RESPONSE = false;
+let LAST_CLIENT_PROMPT = '';
 
 function filesFor(prompt) {
   if (prompt.includes('DATABASE layer')) {
@@ -59,6 +60,7 @@ function filesFor(prompt) {
     };
   }
   if (prompt.includes('FRONTEND layer')) {
+    LAST_CLIENT_PROMPT = prompt;
     return {
       files: [
         { path: 'src/main.tsx', content: 'export default 1;' },
@@ -248,6 +250,12 @@ async function main() {
     assert.equal(finished.status, 'completed', `build status: ${finished.status} ${finished.error || ''}`);
     assert.deepEqual(finished.steps.map((s) => s.status), ['done', 'done', 'done', 'done'], 'all 4 stages done');
     assert.ok(finished.jobId, 'build job persisted');
+    assert.ok(
+      LAST_CLIENT_PROMPT.includes('CANVAS HTML') && LAST_CLIENT_PROMPT.includes('<th>Judul</th><th>Harga</th>'),
+      'client stage receives actual Canvas HTML (not heading-only digest)',
+    );
+    assert.ok(!LAST_CLIENT_PROMPT.includes('data-uid="tbl"'), 'non-visual data-uid stripped from client Canvas HTML');
+    assert.ok(LAST_CLIENT_PROMPT.includes('DESIGN TOKENS CSS'), 'client stage receives extracted design tokens CSS');
     assert.ok(finished.fileCount >= 8, `file count ${finished.fileCount}`);
     assert.ok(finished.warnings.some((w) => w.includes('Kemungkinan kredensial')), 'secret warning raised');
     assert.ok(finished.warnings.some((w) => w.includes('tidak valid dilewati')), 'unsafe path dropped');

@@ -686,3 +686,36 @@ export function resolveStackProfile(cfg: Partial<FullstackStackConfig>, fallback
     conventions: `Custom stack (${cfg.frontend} + ${cfg.backend} + ${cfg.database}): organize cleanly into backend/, frontend/ (or unified MVC structure if monolith), with root compose.yaml, .env.example, and README.md.`,
   };
 }
+
+/**
+ * Single source of truth for where uploaded project assets live inside a
+ * generated full-stack ZIP and what URL prefix generated frontend code should use.
+ */
+export function resolveAppAssetTarget(
+  filePaths: string[],
+  profile: Pick<StackProfile, 'ecosystem' | 'ownership'>,
+): { assetDir: string; urlPrefix: string } {
+  const hasFrontendDir = filePaths.some((p) => p.startsWith('frontend/'));
+  const hasStaticDir = filePaths.some((p) => p.startsWith('static/'));
+  const hasPublicDir = filePaths.some((p) => p.startsWith('public/'));
+  const hasRootIndexHtml = filePaths.includes('index.html');
+  const hasBuildTool = filePaths.some((p) =>
+    /(?:^|\/)(?:vite\.config\.[jt]s|next\.config\.[cm]?[jt]s|svelte\.config\.[jt]s|nuxt\.config\.[jt]s|src\/main\.[jt]sx?)$/.test(
+      p,
+    ),
+  );
+
+  if (profile.ecosystem === 'supabase' || profile.ecosystem === 'ci3') {
+    return { assetDir: 'assets', urlPrefix: './assets/' };
+  }
+  if (hasFrontendDir || profile.ownership.client.includes('frontend/')) {
+    return { assetDir: 'frontend/public/assets', urlPrefix: '/assets/' };
+  }
+  if (hasStaticDir) {
+    return { assetDir: 'static/assets', urlPrefix: '/assets/' };
+  }
+  if (hasRootIndexHtml && !hasBuildTool && !hasPublicDir) {
+    return { assetDir: 'assets', urlPrefix: './assets/' };
+  }
+  return { assetDir: 'public/assets', urlPrefix: '/assets/' };
+}

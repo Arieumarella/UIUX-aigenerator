@@ -505,6 +505,7 @@ export function APP_DB_PROMPT(params: {
   dbTips?: string;
   isMongo?: boolean;
   spec: string;
+  prdExcerpt?: string;
   projectName: string;
 }): string {
   const schemaRules = params.isMongo
@@ -520,7 +521,7 @@ STACK CONFIGURATION:
 ${params.presetBlock}
 APP SPEC:
 ${params.spec}
-
+${params.prdExcerpt ? `\nPRODUCT PLAN / PRD REQUIREMENTS (align schema & constraints with these rules):\n${params.prdExcerpt}\n` : ''}
 YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
 ${params.dbTips || 'Typical: db/schema.ts, db/client.ts, drizzle/0000_init.sql, db/seed.ts, drizzle.config.ts.'}
 
@@ -539,6 +540,7 @@ export function APP_API_PROMPT(params: {
   ownership: string;
   apiTips?: string;
   spec: string;
+  prdExcerpt?: string;
   dbFiles: string;
   projectName: string;
 }): string {
@@ -548,7 +550,7 @@ STACK CONFIGURATION:
 ${params.presetBlock}
 APP SPEC:
 ${params.spec}
-
+${params.prdExcerpt ? `\nPRODUCT PLAN / PRD REQUIREMENTS (honor business rules, roles, validations & workflows):\n${params.prdExcerpt}\n` : ''}
 DATABASE FILES ALREADY WRITTEN (mirror these names/models/tables/columns exactly):
 ${params.dbFiles}
 
@@ -573,34 +575,85 @@ export function APP_CLIENT_PROMPT(params: {
   ownership: string;
   clientTips?: string;
   spec: string;
+  prdExcerpt?: string;
   apiFiles?: string;
   screens: string;
-  tokensJson: string;
+  allScreenSummary?: string;
+  sharedLayout?: string;
+  tokensCss: string;
+  fontsHeadTags?: string;
+  assetMap?: string;
   projectName: string;
+  batchLabel?: string;
 }): string {
-  return `Generate the FRONTEND layer for a ${params.presetId} / custom-stack application that integrates cleanly with the backend.
+  return `Generate the FRONTEND layer for a ${params.presetId} / custom-stack application that matches the Kodingin Canvas designs faithfully AND integrates cleanly with the backend.${params.batchLabel ? `\nPASS: ${params.batchLabel}` : ''}
 
 STACK CONFIGURATION:
 ${params.presetBlock}
 APP SPEC (routes, entities, auth):
 ${params.spec}
-${params.apiFiles ? `\nBACKEND/API FILES ALREADY WRITTEN (match these exact routes, params & JSON shapes):\n${params.apiFiles}\n` : ''}
-DESIGN TOKENS (use these exact values for colors, radius, fonts):
-${params.tokensJson || '{}'}
+${params.prdExcerpt ? `\nPRODUCT PLAN / PRD REQUIREMENTS (honor user flows, roles & feature requirements):\n${params.prdExcerpt}\n` : ''}${params.allScreenSummary ? `\nALL PROJECT PAGES (register routes/nav links for all of these):\n${params.allScreenSummary}\n` : ''}${params.apiFiles ? `\nBACKEND/API FILES ALREADY WRITTEN (match these exact routes, params & JSON shapes):\n${params.apiFiles}\n` : ''}${params.sharedLayout ? `\nSHARED LAYOUT (navbar/sidebar/footer to preserve across pages):\n${params.sharedLayout.slice(0, 2000)}\n` : ''}
+DESIGN TOKENS CSS (include these exact custom properties in global CSS / :root so colors, radius & fonts match the Canvas):
+${params.tokensCss || '(use colors/classes directly from Canvas HTML)'}
+${params.fontsHeadTags ? `\nGOOGLE FONTS HEAD TAGS (include these in index.html / root layout <head>):\n${params.fontsHeadTags}\n` : ''}
+ASSET MAP (rewrite every /api/assets/<projectId>/<id> URL from Canvas HTML to the target path below):
+${params.assetMap || '(no uploaded assets)'}
 
-SOURCE SCREENS — reuse structure, copy and section hierarchy from these digests:
+SOURCE SCREENS — ACTUAL CANVAS HTML (port visual design 1:1):
 ${params.screens}
 
 YOUR FILES (only these paths; other agents own the rest): ${params.ownership}
 ${params.clientTips || 'Typical: src/main.tsx, src/App.tsx, src/lib/api.ts, src/lib/auth.ts, src/components/*.tsx, src/pages/*.tsx.'}
 
 Rules:
-1. One page/view per spec page, routed cleanly using the chosen frontend framework (React Router, Next.js App Router, Vue Router, Laravel Blade, CI3/CI4 Views, HTML+Tailwind). Reuse the visual structure, headings and real copy of the matching source screen; wire data directly to the backend API or controllers.
-2. Responsive down to 390px, no horizontal overflow, visible hover/focus states, accessible labels and semantic landmarks.
-3. Handle loading, empty, error (with retry), and success states cleanly.
-4. Auth: login/register/logout flows wired to the backend auth strategy, protected routes guard unauthorized access.
-5. Centralize API calls/clients cleanly; no hardcoded mock arrays or fake fixtures.
-6. Do not invent endpoints outside the spec.
+1. STRICT VISUAL FIDELITY: Port every designed screen's ACTUAL Canvas HTML structure, Tailwind CSS classes, colors, gradients, borders, shadows, spacing, section order, cards, hero banners, tables, forms, typography, and real domain copy (Indonesian/English) 1:1 into the chosen frontend framework (React Router, Next.js App Router, Vue Router, Laravel Blade, CI3/CI4 Views, HTML+Tailwind). Do NOT downgrade a rich Canvas design into a generic plain CRUD table or bare scaffold.
+2. Convert HTML syntax idiomatically: class->className & for->htmlFor in JSX, <i data-lucide="name"> -> proper Lucide icon components/imports (or Lucide script in Blade/PHP/HTML), data-nav="slug" -> real router links matching the spec routes, and extract shared data-shared-part shells (navbar/sidebar/footer) into reusable layout components so every page shares the exact Canvas chrome.
+3. Styling & Fonts: Ensure Tailwind CSS is properly loaded/configured for the stack AND include the DESIGN TOKENS CSS variables + Google Fonts <link> tags in the root layout / index.html / global stylesheet so rendered output looks identical to the Canvas.
+4. Assets: Replace every /api/assets/<projectId>/<id> URL with the exact mapped path from ASSET MAP above.
+5. Responsive down to 390px, no horizontal overflow, visible hover/focus states, accessible labels and semantic landmarks.
+6. Handle loading, empty, error (with retry), and success states cleanly while keeping the Canvas visual shell intact.
+7. Auth: login/register/logout flows wired to the backend auth strategy, protected routes guard unauthorized access.
+8. Centralize API calls/clients cleanly; wire data-driven tables/cards/forms directly to backend endpoints (only use graceful empty/fallback UI if API has no data yet). Do not invent endpoints outside the spec.
+
+Return STRICT JSON only: {"files":[{"path":"relative/path","content":"..."}]}`;
+}
+
+export function APP_CLIENT_BATCH_PROMPT(params: {
+  presetId: string;
+  presetBlock: string;
+  ownership: string;
+  clientTips?: string;
+  spec: string;
+  existingClientFiles: string;
+  screens: string;
+  assetMap?: string;
+  batchLabel: string;
+}): string {
+  return `Continue generating the FRONTEND layer for a ${params.presetId} / custom-stack application.
+PASS: ${params.batchLabel}
+
+STACK CONFIGURATION:
+${params.presetBlock}
+APP SPEC (routes, entities, auth):
+${params.spec}
+
+EXISTING CLIENT FILES ALREADY WRITTEN (reuse these exact layout components, CSS tokens, API client & routing conventions — only update the router/nav file if needed to register the new pages):
+${params.existingClientFiles}
+
+ASSET MAP (rewrite every /api/assets/<projectId>/<id> URL from Canvas HTML to the target path below):
+${params.assetMap || '(no uploaded assets)'}
+
+REMAINING SOURCE SCREENS — ACTUAL CANVAS HTML (port visual design 1:1):
+${params.screens}
+
+YOUR FILES (only these paths): ${params.ownership}
+${params.clientTips || ''}
+
+Rules:
+1. STRICT VISUAL FIDELITY: Port every screen above 1:1 from its Canvas HTML — preserve layout, Tailwind classes, colors, gradients, shadows, spacing, section order, icons, images, and real copy. Never downgrade to a generic table or stub.
+2. Convert HTML syntax idiomatically for the chosen framework, reuse the existing shared layout/components and API client, and replace /api/assets/... URLs using ASSET MAP.
+3. Return ONLY the new page/component files for the screens in this pass (plus updated router/routes file if you must register their routes). Do NOT rewrite unrelated existing files.
+4. Keep visual wiring, responsive layout (390px+), loading/empty/error states, and real backend API integration consistent with the first pass.
 
 Return STRICT JSON only: {"files":[{"path":"relative/path","content":"..."}]}`;
 }
@@ -611,6 +664,7 @@ export function APP_INFRA_PROMPT(params: {
   ownership: string;
   infraTips?: string;
   spec: string;
+  prdExcerpt?: string;
   fileList: string;
   projectName: string;
 }): string {
@@ -620,7 +674,7 @@ STACK CONFIGURATION:
 ${params.presetBlock}
 APP SPEC SUMMARY:
 ${params.spec}
-
+${params.prdExcerpt ? `\nPRODUCT PLAN / PRD SUMMARY:\n${params.prdExcerpt}\n` : ''}
 FILES ALREADY GENERATED BY OTHER AGENTS (reference these exact paths/commands, do not rewrite them):
 ${params.fileList}
 

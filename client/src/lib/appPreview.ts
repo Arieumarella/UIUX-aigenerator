@@ -329,7 +329,9 @@ function slugFromFilePath(filePath: string): string {
   const cleaned = filePath
     .replace(/^(?:.*\/)?(?:pages|views|templates|routes|app|public)\//i, '')
     .replace(/(?:\/index|\/page|\/\+page)?\.(blade\.php|tsx|jsx|vue|svelte|php|html)$/i, '')
+    .replace(/(?:Page|View|Screen)$/i, '')
     .replace(/^\+page$/i, 'home')
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
     .replace(/[^a-z0-9-]+/gi, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase();
@@ -379,12 +381,15 @@ export function buildAppPreviewPages(
     if (!rendered || rendered.length < 25) continue;
     const fSlug = slugFromFilePath(f.path);
     const fTokens = new Set(fSlug.split('-').filter(Boolean));
+    const isRootAlias = (s: string) => s === 'home' || s === 'index' || s === 'beranda' || s === 'landing' || s === 'welcome';
     const match =
       bySlug.get(fSlug) ||
       [...bySlug.values()].find((p) => {
         if (p.codeHtml) return false;
         const pSlug = p.slug.toLowerCase();
-        return fTokens.has(pSlug) || pSlug.split('-').includes(fSlug);
+        const pRoute = p.route.replace(/^\/+|\/+$/g, '').toLowerCase();
+        if ((pRoute === '' || isRootAlias(pSlug)) && isRootAlias(fSlug)) return true;
+        return fTokens.has(pSlug) || pSlug.split('-').includes(fSlug) || (pRoute && fSlug === pRoute);
       });
     if (match) {
       match.sourcePath = f.path;

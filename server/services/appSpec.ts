@@ -82,7 +82,7 @@ function fitLines(lines: string[], budget: number): string {
 }
 
 /** Compact, token-bounded view of a spec for prompt injection. */
-export function specDigest(spec: AppSpec, maxChars = 6000): string {
+export function specDigest(spec: AppSpec, maxChars = 12_000): string {
   const header = [
     `APP: ${spec.appName}${spec.description ? ` — ${spec.description}` : ''}`,
     `PRESET: ${spec.preset}`,
@@ -123,6 +123,99 @@ export function specDigest(spec: AppSpec, maxChars = 6000): string {
     fitLines(pageLines, pageBudget),
   ].join('\n');
   return text.length > maxChars ? `${text.slice(0, Math.max(0, maxChars - 12))}\n…(dipotong)` : text;
+}
+
+export interface ClientScreenSource {
+  slug: string;
+  title: string;
+  description: string;
+  hasHtml: boolean;
+  compactedHtml: string;
+}
+
+/**
+ * Strip non-visual editor attributes (`data-uid`), HTML comments, and redundant
+ * whitespace while preserving 100% of tags, Tailwind classes, styles, icons,
+ * images, `data-nav`, `data-shared-part`, and copy so the AI can port Canvas
+ * designs faithfully without wasting tokens.
+ */
+export function compactHtmlForClient(html: string): string {
+  if (!html?.trim()) return '';
+  return html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\s+data-uid=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/>\s*\r?\n\s*</g, '><')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+export function loadScreensForClient(projectId: string): ClientScreenSource[] {
+  const rows = db
+    .select()
+    .from(screens)
+    .where(eq(screens.projectId, projectId))
+    .orderBy(asc(screens.orderIndex))
+    .all();
+  return rows.map((s) => ({
+    slug: s.slug,
+    title: s.title,
+    description: s.description || '',
+    hasHtml: Boolean(s.htmlContent?.trim()),
+    compactedHtml: compactHtmlForClient(s.htmlContent || ''),
+  }));
+}
+
+/**
+ * Partition screens into token-safe batches so every designed screen gets its
+ * actual Canvas HTML passed to the client generator instead of a heading-only
+ * digest. Small projects fit in a single batch; large multi-screen projects
+ * split cleanly across sequential passes.
+ */
+export function buildClientScreenBatches(
+  list: ClientScreenSource[],
+  maxBatchChars = 40_000,
+  maxPerScreen = 30_000,
+): ClientScreenSource[][] {
+  if (!list.length) return [[]];
+  const batches: ClientScreenSource[][] = [];
+  let current: ClientScreenSource[] = [];
+  let currentSize = 0;
+
+  for (const s of list) {
+    const htmlLen = Math.min(s.compactedHtml.length, maxPerScreen);
+    const entrySize = htmlLen + (s.description ? Math.min(s.description.length, 300) : 0) + 160;
+    if (current.length > 0 && currentSize + entrySize > maxBatchChars) {
+      batches.push(current);
+      current = [];
+      currentSize = 0;
+    }
+    current.push(s);
+    currentSize += entrySize;
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
+export function formatClientScreensBlock(
+  list: ClientScreenSource[],
+  maxPerScreen = 30_000,
+): string {
+  if (!list.length) return '(no screens designed yet — infer UI from spec & project description)';
+  return list
+    .map((s) => {
+      const header = `### SCREEN: "${s.title}" (slug: ${s.slug}, status: ${s.hasHtml ? 'designed' : 'planned'})${
+        s.description ? `\nDescription: ${s.description.slice(0, 300)}` : ''
+      }`;
+      if (!s.hasHtml || !s.compactedHtml) {
+        return `${header}\n(No Canvas HTML yet — design this page to match the visual system and shared layout of the other screens.)`;
+      }
+      const html =
+        s.compactedHtml.length > maxPerScreen
+          ? `${s.compactedHtml.slice(0, maxPerScreen)}\n<!-- ...truncated for token limit; preserve same layout & style to finish page -->`
+          : s.compactedHtml;
+      return `${header}\nCANVAS HTML (PORT 1:1 — preserve layout, Tailwind classes, colors, icons, images & copy):\n\`\`\`html\n${html}\n\`\`\``;
+    })
+    .join('\n\n');
 }
 
 export function screensDigestForSpec(ctx: SpecContext): string {

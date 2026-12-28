@@ -1,21 +1,39 @@
 import crypto from 'node:crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import path from 'node:path';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { db, nowMs } from '../db/index.js';
-import { aiJobs, projects } from '../db/schema.js';
+import { aiJobs, assets, projects, screens } from '../db/schema.js';
 import type { AppPresetId, AppSpec, CompiledFile, FullstackStackConfig, JobType } from '../../shared/types.js';
-import { getAppPreset, isAppPresetId, presetToFullstackConfig, resolveStackProfile, type StackProfile } from '../../shared/appPresets.js';
+import {
+  getAppPreset,
+  isAppPresetId,
+  presetToFullstackConfig,
+  resolveAppAssetTarget,
+  resolveStackProfile,
+  type StackProfile,
+} from '../../shared/appPresets.js';
+import { buildFontsHeadTags } from '../../shared/fonts.js';
 import { getRouterConfig } from './settingsService.js';
 import { composeSystemPrompt, pickModelForJob } from './skillEngine.js';
 import { runChatWithContinue } from './jobRunner.js';
 import { safeRepoPath } from './htmlDom.js';
+import { extractProjectDesignTokens } from './designTokens.js';
 import {
   APP_API_PROMPT,
+  APP_CLIENT_BATCH_PROMPT,
   APP_CLIENT_PROMPT,
   APP_DB_PROMPT,
   APP_INFRA_PROMPT,
-  extractJson,
 } from './aiPrompts.js';
-import { buildSpecContext, readProjectSpec, screensDigestForSpec, specDigest } from './appSpec.js';
+import {
+  buildClientScreenBatches,
+  formatClientScreensBlock,
+  loadScreensForClient,
+  readProjectSpec,
+  specDigest,
+} from './appSpec.js';
+
+import { extractJson } from './aiPrompts.js';
 
 export const APP_BUILD_STEPS = ['db', 'api', 'client', 'infra'] as const;
 const STEPS = APP_BUILD_STEPS;
@@ -794,6 +812,7 @@ function mergeFiles(
   stepKey: StepKey,
   ownership: Record<StepKey, string[]>,
   files: CompiledFile[],
+  options?: { allowSameStageUpdate?: boolean },
 ): void {
   for (const file of files) {
     if (!runtime.files.has(file.path) && runtime.files.size >= MAX_FILES) {
@@ -805,8 +824,10 @@ function mergeFiles(
       runtime.state.warnings.push(`File di luar kepemilikan tahap ${STEP_TITLE[stepKey]}: ${file.path}`);
     }
     if (runtime.files.has(file.path)) {
-      runtime.state.conflicts.push(file.path);
       const prevOwner = runtime.owners.get(file.path);
+      if (!(options?.allowSameStageUpdate && prevOwner === stepKey)) {
+        runtime.state.conflicts.push(file.path);
+      }
       // Do not let a non-owner stage overwrite a file already written by its rightful owner
       if (prevOwner && !inOwnScope) {
         continue;
@@ -999,6 +1020,31 @@ function validateFiles(runtime: BuildRuntime, profile: StackProfile, spec: AppSp
     );
   }
 
+  // Entity coverage: spec entities/tables must appear in the DB layer.
+  const dbCorpus = bodies
+    .filter(
+      ([p]) =>
+        isOwnedByStage(p, profile.ownership, 'db') ||
+        /(?:^|\/)(?:db|database|migrations?|models?|prisma|drizzle|schema)\b/i.test(p) ||
+        /\.sql$/i.test(p),
+    )
+    .map(([, c]) => c.toLowerCase())
+    .join('\n');
+  if (dbCorpus && spec.entities.length) {
+    const missingEntities = spec.entities
+      .filter((e) => {
+        const tbl = e.table.toLowerCase();
+        const nm = e.name.toLowerCase();
+        return !dbCorpus.includes(tbl) && !dbCorpus.includes(nm);
+      })
+      .map((e) => `${e.name} (${e.table})`);
+    if (missingEntities.length) {
+      warn(
+        `${missingEntities.length} entitas spec belum ditemukan di layer database: ${missingEntities.slice(0, 5).join(', ')}`,
+      );
+    }
+  }
+
   // Output hygiene: lockfiles, placeholders, inlined binaries.
   for (const lock of LOCKFILES) {
     if (paths.has(lock)) warn(`Lockfile tidak boleh ikut di ZIP: ${lock}`);
@@ -1014,6 +1060,64 @@ function validateFiles(runtime: BuildRuntime, profile: StackProfile, spec: AppSp
     /(\bsk-[a-z0-9]{16,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i.test(content),
   );
   if (secrets) warn(`Kemungkinan kredensial ter-hardcode di ${secrets[0]}`);
+
+  // Visual fidelity parity checks (against Canvas & Preview renderer)
+  const frontendEntries = bodies.filter(
+    ([p]) =>
+      isOwnedByStage(p, profile.ownership, 'client') ||
+      /\.(html|css|tsx|jsx|vue|svelte|blade\.php|php)$/.test(p),
+  );
+  if (frontendEntries.length) {
+    const projectRow = db.select().from(projects).where(eq(projects.id, runtime.state.projectId)).get();
+    const screenRows = db
+      .select({ slug: screens.slug, title: screens.title, htmlContent: screens.htmlContent })
+      .from(screens)
+      .where(eq(screens.projectId, runtime.state.projectId))
+      .all()
+      .filter((s) => s.htmlContent?.trim());
+
+    if (screenRows.length) {
+      const feCorpus = frontendEntries.map(([, c]) => c).join('\n');
+      const allCorpus = bodies.map(([, c]) => c).join('\n');
+      const canvasUsesTailwind = screenRows.some((s) =>
+        /\b(?:flex|grid|rounded-|shadow-|bg-(?:slate|zinc|gray|indigo|blue|emerald|rose|amber|primary)-|px-\d|py-\d)\b/.test(
+          s.htmlContent,
+        ),
+      );
+      if (canvasUsesTailwind && !/(?:tailwindcss|cdn\.tailwindcss\.com|@tailwind\b)/i.test(allCorpus)) {
+        warn('Canvas memakai Tailwind CSS, tetapi setup Tailwind belum ditemukan di file hasil build (tampilan ZIP bisa tidak ter-style).');
+      }
+      if (projectRow?.designTokensJson && projectRow.designTokensJson.trim() !== '{}' && !/:root\s*\{/.test(feCorpus)) {
+        warn('Design tokens belum ditulis sebagai :root CSS variables di frontend hasil build.');
+      }
+    }
+
+    // Spec page coverage: every planned/spec page should appear in frontend paths or routes.
+    if (spec.pages.length) {
+      const fePathsAndCode = frontendEntries.map(([p, c]) => `${p}\n${c}`).join('\n').toLowerCase();
+      const missingPages = spec.pages
+        .filter((pg) => {
+          const slug = pg.slug.toLowerCase();
+          const route = pg.route.toLowerCase().trim();
+          const compactSlug = slug.replace(/[-_]+/g, '');
+          const cleanRoute = route.replace(/^\/+|\/+$/g, '');
+          if (!cleanRoute || cleanRoute === 'home' || cleanRoute === 'index') {
+            return !/(?:home|index|beranda|app\/page|\+page|app\.tsx|main\.tsx|routes)/i.test(fePathsAndCode);
+          }
+          return (
+            !fePathsAndCode.includes(slug) &&
+            !fePathsAndCode.includes(compactSlug) &&
+            !fePathsAndCode.includes(`/${cleanRoute}`)
+          );
+        })
+        .map((pg) => `${pg.title} (${pg.route})`);
+      if (missingPages.length) {
+        warn(
+          `${missingPages.length} halaman spec belum ditemukan di frontend: ${missingPages.slice(0, 5).join(', ')}`,
+        );
+      }
+    }
+  }
 }
 
 async function runAppBuild(
@@ -1039,9 +1143,44 @@ async function runAppBuild(
     }
 
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
-    const ctx = buildSpecContext(projectId);
     const customCfg = parseAppConfig(project?.appConfigJson);
     const profile = resolveStackProfile(customCfg, presetId);
+    const projectScreenRows = db
+      .select()
+      .from(screens)
+      .where(eq(screens.projectId, projectId))
+      .orderBy(asc(screens.orderIndex))
+      .all();
+    const projectAssets = db.select().from(assets).where(eq(assets.projectId, projectId)).all();
+    const buildAssetMap = () => {
+      const { urlPrefix } = resolveAppAssetTarget([...runtime.files.keys()], profile);
+      return projectAssets
+        .map((a) => {
+          const safeName = path.posix.basename(String(a.filename || '').replace(/\\/g, '/'));
+          if (!safeName) return '';
+          return `/api/assets/${projectId}/${a.id} -> ${urlPrefix}${safeName} (${a.originalName})`;
+        })
+        .filter(Boolean)
+        .join('\n');
+    };
+    let rawTokens: Record<string, string> = {};
+    try {
+      const parsedTok = JSON.parse(project?.designTokensJson || '{}');
+      if (parsedTok && typeof parsedTok === 'object' && !Array.isArray(parsedTok)) rawTokens = parsedTok;
+    } catch {
+      rawTokens = {};
+    }
+    const rawCssLines = Object.entries(rawTokens)
+      .filter(([k, v]) => /^--[a-zA-Z0-9_-]+$/.test(k.trim()) && typeof v === 'string' && v.trim())
+      .map(([k, v]) => `  ${k.trim()}: ${String(v).replace(/[<>{};]/g, '').trim()};`);
+    const extractedTokens = project ? extractProjectDesignTokens(project, projectScreenRows) : null;
+    const tokensCss = [
+      rawCssLines.length ? `/* Raw Canvas Design Tokens (keep exact names for var(--...) used in HTML) */\n:root {\n${rawCssLines.join('\n')}\n}` : '',
+      extractedTokens?.files.css || '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const fontsHeadTags = buildFontsHeadTags(rawTokens);
     const presetBlock = [
       `architecture: ${profile.architecture}`,
       `frontend: ${customCfg.frontend || preset.frontend}`,
@@ -1055,76 +1194,21 @@ async function runAppBuild(
       `structure: ${profile.conventions}`,
     ].join('\n');
 
-    const stepSet = new Set(targetSteps);
-    for (const step of state.steps) {
-      if (!stepSet.has(step.key)) continue;
-      if (signal.aborted) break;
-      step.status = 'running';
-      state.currentStep = STEP_TITLE[step.key];
-      state.updatedAt = nowMs();
-
-      const jobType = JOB_FOR_STEP[step.key];
-      const stepPrefixes = profile.ownership[step.key];
-      const ownership = stepPrefixes.join(', ');
-      const existingPaths = [...runtime.files.keys()].sort().join('\n') || '(none yet)';
-
-      let userPrompt = '';
-      if (step.key === 'db') {
-        userPrompt = APP_DB_PROMPT({
-          presetId,
-          presetBlock,
-          ownership,
-          dbTips: profile.dbTips,
-          isMongo: profile.isMongo,
-          spec: specDigest(spec, 6000),
-          projectName: project?.name || spec.appName,
-        });
-      } else if (step.key === 'api') {
-        const dbFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'db', 18000);
-        userPrompt = APP_API_PROMPT({
-          presetId,
-          presetBlock,
-          ownership,
-          apiTips: profile.apiTips,
-          spec: specDigest(spec, 6000),
-          dbFiles,
-          projectName: project?.name || spec.appName,
-        });
-      } else if (step.key === 'client') {
-        const apiFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'api', 18000);
-        userPrompt = APP_CLIENT_PROMPT({
-          presetId,
-          presetBlock,
-          ownership,
-          clientTips: profile.clientTips,
-          spec: specDigest(spec, 6000),
-          apiFiles: apiFiles === '(none)' ? undefined : apiFiles,
-          screens: ctx ? screensDigestForSpec(ctx) : '(no screens)',
-          tokensJson: project?.designTokensJson || '{}',
-          projectName: project?.name || spec.appName,
-        });
-      } else {
-        userPrompt = APP_INFRA_PROMPT({
-          presetId,
-          presetBlock,
-          ownership,
-          infraTips: profile.infraTips,
-          spec: specDigest(spec, 2600),
-          fileList: existingPaths.slice(0, 5000),
-          projectName: project?.name || spec.appName,
-        });
-      }
-
-      const system = composeSystemPrompt(jobType, projectId);
-      let files: CompiledFile[] = [];
-      let dropped = 0;
-      let lastStepErr: unknown;
+    const runStepPass = async (
+      jobType: JobType,
+      system: string,
+      prompt: string,
+      stepTitle: string,
+    ): Promise<{ files: CompiledFile[]; dropped: number }> => {
+      let passFiles: CompiledFile[] = [];
+      let passDropped = 0;
+      let lastErr: unknown;
       for (let stepAttempt = 0; stepAttempt < 2; stepAttempt++) {
         if (signal.aborted) break;
         const attemptPrompt =
           stepAttempt === 0
-            ? userPrompt
-            : `${userPrompt}\n\nIMPORTANT RETRY: Your previous output was truncated, empty, or invalid JSON. Output ONLY a single complete valid JSON object {"files":[{"path":"...","content":"..."}]} with no markdown fences or extra text.`;
+            ? prompt
+            : `${prompt}\n\nIMPORTANT RETRY: Your previous output was truncated, empty, or invalid JSON. Output ONLY a single complete valid JSON object {"files":[{"path":"...","content":"..."}]} with no markdown fences or extra text.`;
         try {
           const { clean, result } = await runChatWithContinue(cfg, {
             model: pickModelForJob(jobType, cfg),
@@ -1143,35 +1227,171 @@ async function runAppBuild(
           const extracted = extractFilesFromOutput(clean);
           if (!extracted.files.length) {
             if (extracted.parseFailed) {
-              throw new Error(`Output ${STEP_TITLE[step.key]} bukan JSON valid (kemungkinan terpotong). Coba lagi.`);
+              throw new Error(`Output ${stepTitle} bukan JSON valid (kemungkinan terpotong). Coba lagi.`);
             }
             console.error('[appBuilder] empty files for step', {
-              step: step.key,
+              step: stepTitle,
               topKeys: extracted.topKeys,
               dropped: extracted.dropped,
               len: clean.length,
               sample: clean.slice(0, 200),
             });
             throw new Error(
-              `Tidak ada file yang dihasilkan untuk ${STEP_TITLE[step.key]}${
+              `Tidak ada file yang dihasilkan untuk ${stepTitle}${
                 extracted.topKeys.length ? ` (keys: ${extracted.topKeys.join(', ')})` : ''
               }${extracted.dropped ? `, ${extracted.dropped} entri tidak valid` : ''}`,
             );
           }
-          files = extracted.files;
-          dropped = extracted.dropped;
-          lastStepErr = undefined;
+          passFiles = extracted.files;
+          passDropped = extracted.dropped;
+          lastErr = undefined;
           break;
         } catch (stepErr) {
-          lastStepErr = stepErr;
+          lastErr = stepErr;
           if (signal.aborted) throw stepErr;
           if (stepAttempt === 1) throw stepErr;
-          state.currentStep = `${STEP_TITLE[step.key]} (mencoba ulang…)`;
+          state.currentStep = `${stepTitle} (mencoba ulang…)`;
           state.updatedAt = nowMs();
         }
       }
+      if (lastErr) throw lastErr;
+      return { files: passFiles, dropped: passDropped };
+    };
+
+    const stepSet = new Set(targetSteps);
+    for (const step of state.steps) {
+      if (!stepSet.has(step.key)) continue;
       if (signal.aborted) break;
-      if (lastStepErr) throw lastStepErr;
+      step.status = 'running';
+      state.currentStep = STEP_TITLE[step.key];
+      state.updatedAt = nowMs();
+
+      const jobType = JOB_FOR_STEP[step.key];
+      const stepPrefixes = profile.ownership[step.key];
+      const ownership = stepPrefixes.join(', ');
+      const existingPaths = [...runtime.files.keys()].sort().join('\n') || '(none yet)';
+      const system = composeSystemPrompt(jobType, projectId);
+
+      if (step.key === 'client') {
+        const apiFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'api', 18000);
+        const clientScreens = loadScreensForClient(projectId);
+        const batches = buildClientScreenBatches(clientScreens, 40_000, 30_000);
+        const seenSummarySlugs = new Set(clientScreens.map((s) => s.slug));
+        const allScreenSummary = [
+          ...clientScreens.map((s) => `- ${s.slug}: "${s.title}" [${s.hasHtml ? 'designed' : 'planned'}]`),
+          ...spec.pages
+            .filter((pg) => !seenSummarySlugs.has(pg.slug))
+            .map((pg) => `- ${pg.slug}: "${pg.title}" (${pg.route}) [spec page — build matching UI & wiring]`),
+        ].join('\n');
+        const assetMap = buildAssetMap();
+        const prdExcerpt = project?.prdMarkdown?.trim() ? project.prdMarkdown.trim().slice(0, 3500) : undefined;
+
+        let totalClientFiles = 0;
+        let totalDropped = 0;
+        for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+          if (signal.aborted) break;
+          const batchLabel =
+            batches.length > 1 ? `Batch ${bIdx + 1}/${batches.length} (${batches[bIdx].map((s) => s.slug).join(', ')})` : undefined;
+          if (batches.length > 1) {
+            state.currentStep = `${STEP_TITLE.client} (${bIdx + 1}/${batches.length})`;
+            state.updatedAt = nowMs();
+          }
+
+          const prompt =
+            bIdx === 0
+              ? APP_CLIENT_PROMPT({
+                  presetId,
+                  presetBlock,
+                  ownership,
+                  clientTips: profile.clientTips,
+                  spec: specDigest(spec, 12_000),
+                  prdExcerpt,
+                  apiFiles: apiFiles === '(none)' ? undefined : apiFiles,
+                  screens: formatClientScreensBlock(batches[0], 30_000),
+                  allScreenSummary: batches.length > 1 || spec.pages.some((pg) => !seenSummarySlugs.has(pg.slug)) ? allScreenSummary : undefined,
+                  sharedLayout: project?.sharedLayout || undefined,
+                  tokensCss,
+                  fontsHeadTags: fontsHeadTags || undefined,
+                  assetMap: assetMap || undefined,
+                  projectName: project?.name || spec.appName,
+                  batchLabel,
+                })
+              : APP_CLIENT_BATCH_PROMPT({
+                  presetId,
+                  presetBlock,
+                  ownership,
+                  clientTips: profile.clientTips,
+                  spec: specDigest(spec, 12_000),
+                  existingClientFiles: summarizeFilesForPrompt(runtime.files, profile.ownership, 'client', 14_000),
+                  screens: formatClientScreensBlock(batches[bIdx], 30_000),
+                  assetMap: assetMap || undefined,
+                  batchLabel: batchLabel || `Batch ${bIdx + 1}/${batches.length}`,
+                });
+
+          const passRes = await runStepPass(
+            jobType,
+            system,
+            prompt,
+            batchLabel ? `${STEP_TITLE.client} ${batchLabel}` : STEP_TITLE.client,
+          );
+          if (signal.aborted) break;
+          totalDropped += passRes.dropped;
+          mergeFiles(runtime, 'client', profile.ownership, passRes.files, {
+            allowSameStageUpdate: bIdx > 0,
+          });
+          totalClientFiles += passRes.files.length;
+          state.fileCount = runtime.files.size;
+          state.updatedAt = nowMs();
+        }
+        if (signal.aborted) break;
+        if (totalDropped > 0) state.warnings.push(`${STEP_TITLE.client}: ${totalDropped} file tidak valid dilewati`);
+        step.fileCount = totalClientFiles;
+        step.status = 'done';
+        state.fileCount = runtime.files.size;
+        state.updatedAt = nowMs();
+        continue;
+      }
+
+      let userPrompt = '';
+      const prdExcerpt = project?.prdMarkdown?.trim() ? project.prdMarkdown.trim().slice(0, 3500) : undefined;
+      if (step.key === 'db') {
+        userPrompt = APP_DB_PROMPT({
+          presetId,
+          presetBlock,
+          ownership,
+          dbTips: profile.dbTips,
+          isMongo: profile.isMongo,
+          spec: specDigest(spec, 12_000),
+          prdExcerpt,
+          projectName: project?.name || spec.appName,
+        });
+      } else if (step.key === 'api') {
+        const dbFiles = summarizeFilesForPrompt(runtime.files, profile.ownership, 'db', 18000);
+        userPrompt = APP_API_PROMPT({
+          presetId,
+          presetBlock,
+          ownership,
+          apiTips: profile.apiTips,
+          spec: specDigest(spec, 12_000),
+          prdExcerpt,
+          dbFiles,
+          projectName: project?.name || spec.appName,
+        });
+      } else {
+        userPrompt = APP_INFRA_PROMPT({
+          presetId,
+          presetBlock,
+          ownership,
+          infraTips: profile.infraTips,
+          spec: specDigest(spec, 4_000),
+          prdExcerpt: prdExcerpt ? prdExcerpt.slice(0, 1500) : undefined,
+          fileList: existingPaths.slice(0, 5000),
+          projectName: project?.name || spec.appName,
+        });
+      }
+
+      const { files, dropped } = await runStepPass(jobType, system, userPrompt, STEP_TITLE[step.key]);
+      if (signal.aborted) break;
       if (dropped > 0) state.warnings.push(`${STEP_TITLE[step.key]}: ${dropped} file tidak valid dilewati`);
 
       mergeFiles(runtime, step.key, profile.ownership, files);

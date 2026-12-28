@@ -13,7 +13,7 @@ import { getRouterConfig } from '../services/settingsService.js';
 import { hasElementUid, replaceElementByUid, replaceSharedPart, safeRepoPath, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
 import { cancelBatch, getBatch, startBatch } from '../services/batchRunner.js';
 import { buildSpecContext, screensDigestForSpec } from '../services/appSpec.js';
-import { APP_PRESETS, isAppPresetId, resolveStackProfile } from '../../shared/appPresets.js';
+import { APP_PRESETS, isAppPresetId, resolveAppAssetTarget, resolveStackProfile } from '../../shared/appPresets.js';
 import { cleanupOldExports } from '../services/bootstrap.js';
 import { UPLOADS_DIR, safeAssetPath } from './assets.js';
 import type { ChatMessage } from '../services/routerClient.js';
@@ -1177,6 +1177,7 @@ aiRoutes.post('/export-zip', async (c) => {
   const project = job.projectId ? requireProject(job.projectId) : null;
   const projectAssets = project ? db.select().from(assets).where(eq(assets.projectId, project.id)).all() : [];
   let assetDir = 'public/assets';
+  let assetUrlPrefix = '/assets/';
   if (result.preset) {
     let customCfg: Partial<FullstackStackConfig> = {};
     if (project?.appConfigJson) {
@@ -1195,16 +1196,12 @@ aiRoutes.post('/export-zip', async (c) => {
         ? project.appStackPreset
         : 'react-hono-pg';
     const profile = resolveStackProfile(customCfg, presetId);
-    const hasFrontendDir = files.some((f) => f.path.startsWith('frontend/'));
-    if (profile.ecosystem === 'supabase' || profile.ecosystem === 'ci3') {
-      assetDir = 'assets';
-    } else if (hasFrontendDir || profile.ownership.client.includes('frontend/')) {
-      assetDir = 'frontend/public/assets';
-    } else if (files.some((f) => f.path.startsWith('static/'))) {
-      assetDir = 'static/assets';
-    } else {
-      assetDir = 'public/assets';
-    }
+    const target = resolveAppAssetTarget(
+      files.map((f) => f.path),
+      profile,
+    );
+    assetDir = target.assetDir;
+    assetUrlPrefix = target.urlPrefix;
   } else {
     assetDir =
       project?.targetStack === 'html'
@@ -1212,6 +1209,7 @@ aiRoutes.post('/export-zip', async (c) => {
         : project?.targetStack === 'svelte'
           ? 'static/assets'
           : 'public/assets';
+    assetUrlPrefix = assetDir === 'assets' ? './assets/' : '/assets/';
   }
 
   const safeName = ((project?.name || 'kanvasforge')
@@ -1225,30 +1223,43 @@ aiRoutes.post('/export-zip', async (c) => {
   const zipPath = path.join(exportDir, `${safeName}-${exportId}.zip`);
 
   let packedAssets = 0;
+  const filesToPack: { fp: string; zipName: string }[] = [];
+  const assetRewrites: [string, string][] = [];
+  if (project) {
+    const uploadsRoot = path.resolve(UPLOADS_DIR);
+    const assetsRoot = path.resolve(uploadsRoot, project.id);
+    if (path.dirname(assetsRoot) === uploadsRoot) {
+      for (const a of projectAssets) {
+        const rawName = String(a.filename || '').replace(/\\/g, '/');
+        const baseName = path.posix.basename(rawName);
+        if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
+        const fp = path.resolve(assetsRoot, rawName);
+        if (!fp.startsWith(assetsRoot + path.sep)) continue;
+        if (fs.existsSync(fp)) {
+          filesToPack.push({ fp, zipName: `${assetDir}/${baseName}` });
+          assetRewrites.push([`/api/assets/${project.id}/${a.id}`, `${assetUrlPrefix}${baseName}`]);
+        }
+      }
+    }
+  }
+
   try {
     await new Promise<void>((resolve, reject) => {
       const archive = archiver('zip', { zlib: { level: 9 } });
       const out = fs.createWriteStream(zipPath);
       archive.pipe(out);
       for (const f of files) {
-        archive.append(f.content, { name: f.path });
-      }
-      if (project) {
-        const uploadsRoot = path.resolve(UPLOADS_DIR);
-        const assetsRoot = path.resolve(uploadsRoot, project.id);
-        if (path.dirname(assetsRoot) === uploadsRoot) {
-          for (const a of projectAssets) {
-            const rawName = String(a.filename || '').replace(/\\/g, '/');
-            const baseName = path.posix.basename(rawName);
-            if (!baseName || baseName === '.' || baseName === '..' || baseName !== rawName) continue;
-            const fp = path.resolve(assetsRoot, rawName);
-            if (!fp.startsWith(assetsRoot + path.sep)) continue;
-            if (fs.existsSync(fp)) {
-              archive.file(fp, { name: `${assetDir}/${baseName}` });
-              packedAssets++;
-            }
+        let content = f.content;
+        if (assetRewrites.length) {
+          for (const [fromUrl, toUrl] of assetRewrites) {
+            if (content.includes(fromUrl)) content = content.split(fromUrl).join(toUrl);
           }
         }
+        archive.append(content, { name: f.path });
+      }
+      for (const asset of filesToPack) {
+        archive.file(asset.fp, { name: asset.zipName });
+        packedAssets++;
       }
       out.on('close', () => resolve());
       out.on('error', reject);

@@ -181,6 +181,15 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
     return activePreviewPage.codeHtml || activePreviewPage.canvasHtml || '';
   }, [activePreviewPage, previewSource]);
 
+  const activePreviewKind = useMemo<'code' | 'canvas-fallback' | 'canvas' | 'empty'>(() => {
+    if (!activePreviewPage) return 'empty';
+    if (previewSource === 'code') return activePreviewPage.codeHtml ? 'code' : 'empty';
+    if (previewSource === 'canvas') return activePreviewPage.canvasHtml ? 'canvas' : 'empty';
+    if (activePreviewPage.codeHtml) return 'code';
+    if (activePreviewPage.canvasHtml) return 'canvas-fallback';
+    return 'empty';
+  }, [activePreviewPage, previewSource]);
+
   const previewSrcDoc = useMemo(
     () => (resolvedPreviewBody ? buildPreviewSrcDoc(resolvedPreviewBody, tokens, previewDark) : ''),
     [resolvedPreviewBody, tokens, previewDark],
@@ -750,7 +759,26 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
                   ))}
                 </select>
 
-                {activePreviewPage?.sourcePath && (
+                {activePreviewKind === 'code' && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                    <CheckCircle2 className="w-3 h-3" /> Kode Build
+                  </span>
+                )}
+                {activePreviewKind === 'canvas-fallback' && (
+                  <span
+                    title="Belum ada file halaman kode hasil build yang cocok dengan halaman ini — yang tampil adalah Desain Kanvas asli."
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0"
+                  >
+                    <AlertTriangle className="w-3 h-3" /> Fallback Kanvas
+                  </span>
+                )}
+                {activePreviewKind === 'canvas' && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-panel-subtle border border-line px-2 py-0.5 text-[10px] font-semibold text-fg-muted shrink-0">
+                    Desain Kanvas
+                  </span>
+                )}
+
+                {activePreviewPage?.sourcePath && activePreviewKind === 'code' && (
                   <span className="hidden md:inline-flex text-[11px] font-mono text-fg-subtle truncate max-w-64">
                     {activePreviewPage.sourcePath}
                   </span>
@@ -832,6 +860,15 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
                     srcDoc={previewSrcDoc}
                     className="w-full h-[68vh] border-0 bg-white"
                   />
+                </div>
+              ) : previewSource === 'code' && activePreviewPage ? (
+                <div className="kf-panel p-8 max-w-md text-center space-y-2 my-auto">
+                  <p className="text-sm font-bold text-fg">Tidak ada file kode yang cocok untuk “{activePreviewPage.title}”</p>
+                  <p className="text-xs text-fg-muted leading-relaxed">
+                    Halaman ini belum punya file frontend hasil build yang terdeteksi. Coba klik{' '}
+                    <b>Bangun ulang tahap Frontend ter-wire</b> di tab <b>Build &amp; File</b> agar desain Kanvas
+                    di-port 1:1 ke kode aplikasi.
+                  </p>
                 </div>
               ) : (
                 <div className="kf-panel p-8 max-w-md text-center space-y-2 my-auto">
