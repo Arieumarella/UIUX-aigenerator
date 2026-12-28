@@ -1,6 +1,4 @@
 node_modules/
-dist/
-dist-server/
 *.log
 .env
 .env.local
@@ -14,6 +12,5 @@ data.sqlite-wal
 *secret*
 *credential*
 config.local.*
-
 out.txt
 err.txt
