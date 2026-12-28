@@ -361,7 +361,105 @@ function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[])
   return jsx;
 }
 
-function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[]): string {
+function stripBraceAttr(src: string, attrRe: RegExp): string {
+  let out = '';
+  let i = 0;
+  let inTag = false;
+  let quote: string | null = null;
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) out += src[++i];
+      else if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '<') {
+      inTag = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '>') {
+      inTag = false;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (inTag && (ch === '"' || ch === "'")) {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (inTag && /\s/.test(ch)) {
+      const m = src.slice(i).match(attrRe);
+      if (m) {
+        let j = i + m[0].length;
+        let depth = 1;
+        let hQuote: string | null = null;
+        while (j < src.length && depth > 0) {
+          const hch = src[j];
+          if (hQuote) {
+            if (hch === '\\') {
+              j += 2;
+              continue;
+            }
+            if (hch === hQuote) hQuote = null;
+          } else if (hch === '"' || hch === "'" || hch === '`') {
+            hQuote = hch;
+          } else if (hch === '{') {
+            depth++;
+          } else if (hch === '}') {
+            depth--;
+          }
+          j++;
+        }
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function findSvelteKitLayout(pagePath: string, allFiles: GeneratedFileItem[]): GeneratedFileItem | undefined {
+  if (!pagePath.toLowerCase().endsWith('.svelte')) return undefined;
+  const parts = pagePath.split('/');
+  const routesIdx = parts.findIndex((p) => p.toLowerCase() === 'routes');
+  if (routesIdx === -1) return undefined;
+  // Walk upward from the page's folder to routes/ to find nearest +layout.svelte
+  for (let i = parts.length - 1; i > routesIdx; i--) {
+    const candidate = [...parts.slice(0, i), '+layout.svelte'].join('/');
+    if (candidate === pagePath) continue;
+    const found = allFiles.find((f) => f.path === candidate);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function stripSvelteOrVueTemplate(raw: string): string {
+  return raw
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+}
+
+function extractPrimaryBranchFromQuotedExprs(src: string): string {
+  // Handle Svelte `class="px-4 {active ? 'bg-blue-600' : 'bg-slate-100'}"` cleanly
+  return src.replace(/\bclass="([^"]*)"/gi, (_m, clsVal: string) => {
+    if (!clsVal.includes('{')) return _m;
+    const cleaned = clsVal.replace(/\{([^}]*)\}/g, (_em, expr: string) => {
+      const firstStr = expr.match(/['"]([^'"]+)['"]/);
+      return firstStr ? firstStr[1] : '';
+    });
+    return `class="${cleaned.replace(/\s+/g, ' ').trim()}"`;
+  });
+}
+
+function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[], depth = 0): string {
   let tpl = file.content;
   const openIdx = tpl.search(/<template\b[^>]*>/i);
   const closeIdx = tpl.toLowerCase().lastIndexOf('</template>');
@@ -369,27 +467,92 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFil
     const startAfterOpen = tpl.indexOf('>', openIdx) + 1;
     tpl = tpl.slice(startAfterOpen, closeIdx);
   } else {
-    tpl = tpl
-      .replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<style[\s\S]*?<\/style>/gi, '');
+    tpl = stripSvelteOrVueTemplate(tpl);
   }
-  tpl = tpl.replace(/<([A-Z][A-Za-z0-9]*)\b([^>]*?)\/>/g, (_m, compName: string, attrs: string) => {
-    const compFile = findLocalComponentFile(allFiles, compName, file.path);
-    if (compFile) return renderVueOrSvelteToHtml(compFile, []);
-    const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/);
-    const iconCls = classMatch ? (classMatch[1] ?? classMatch[2]) : 'w-4 h-4';
-    return `<i data-lucide="${toKebabCase(compName.replace(/Icon$/, ''))}" class="${iconCls}"></i>`;
-  });
+
+  // Wrap SvelteKit +page.svelte with its nearest +layout.svelte (Svelte 4 <slot /> and Svelte 5 {@render children()})
+  if (depth === 0 && /(?:^|\/)\+page\.svelte$/i.test(file.path)) {
+    const layoutFile = findSvelteKitLayout(file.path, allFiles);
+    if (layoutFile) {
+      const layoutTpl = stripSvelteOrVueTemplate(layoutFile.content);
+      const slotRe = /<slot(?:\s[^>]*)?(?:\/>|>\s*<\/slot>)|\{@render\s+children(?:\?\.)?\(\s*\)\s*\}/;
+      if (slotRe.test(layoutTpl)) {
+        tpl = layoutTpl.replace(slotRe, tpl);
+      }
+    }
+  }
+
+  // Strip Svelte 5 helper snippets, comments, and @const/@debug before expanding components
+  tpl = tpl
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\{#snippet\b[\s\S]*?\{\/snippet\}/g, '')
+    .replace(/\{@(?:const|debug)\s+[^}]*\}/g, '')
+    .replace(/\{@render\s+[^}]*\}/g, '')
+    .replace(/\{@html\s+([^}]*)\}/g, (_m, expr: string) => sampleForExpr(expr));
+
+  // Inline local Svelte/Vue components (<Navbar />, <Sidebar />) or convert Lucide icon tags (2 passes for nesting)
+  for (let pass = 0; pass < 2; pass++) {
+    if (depth < 2) {
+      tpl = tpl.replace(
+        /<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*)>([\s\S]*?)<\/\1>/g,
+        (full, compName: string, attrs: string, innerChildren: string) => {
+          if (attrs.trimEnd().endsWith('/') || compName === 'RouterLink') return full;
+          const compFile = findLocalComponentFile(allFiles, compName, file.path);
+          if (!compFile) return innerChildren;
+          const compTpl = renderVueOrSvelteToHtml(compFile, allFiles, depth + 1);
+          const slotRe = /<slot(?:\s[^>]*)?(?:\/>|>\s*<\/slot>)|\{@render\s+children(?:\?\.)?\(\s*\)\s*\}/;
+          return slotRe.test(compTpl) ? compTpl.replace(slotRe, innerChildren) : compTpl;
+        },
+      );
+    }
+    tpl = tpl.replace(/<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*?)\/>/g, (_m, compName: string, attrs: string) => {
+      const compFile = depth < 2 ? findLocalComponentFile(allFiles, compName, file.path) : undefined;
+      if (compFile) return renderVueOrSvelteToHtml(compFile, allFiles, depth + 1);
+      const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/);
+      const iconCls = classMatch ? (classMatch[1] ?? classMatch[2]) : 'w-4 h-4';
+      return `<i data-lucide="${toKebabCase(compName.replace(/Icon$/, ''))}" class="${iconCls}"></i>`;
+    });
+  }
+
+  // Handle flat Svelte {#each ...} ... {:else} ... {/each} (repeat primary branch 2x, drop empty branch)
+  tpl = tpl
+    .replace(
+      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{:else\}(?:(?!\{#each\b)[\s\S])*?\{\/each\}/g,
+      (_m, inner: string) => repeatBlock(inner, 2),
+    )
+    .replace(
+      /\{#each\b[^{}]*\}((?:(?!\{#each\b)[\s\S])*?)\{\/each\}/g,
+      (_m, inner: string) => repeatBlock(inner, 2),
+    );
+
+  // Handle flat Svelte {#if ...} ... {:else ...} ... {/if} (keep primary branch only)
+  tpl = tpl.replace(
+    /\{#if\b[^{}]*\}((?:(?!\{#if\b)[\s\S])*?)\{:else(?:\s+if\b[^{}]*)?\}(?:(?!\{#if\b)[\s\S])*?\{\/if\}/g,
+    '$1',
+  );
+
+  // Strip Vue directives + Svelte 4/5 brace event/binding attributes cleanly (brace-balanced)
+  tpl = extractPrimaryBranchFromQuotedExprs(tpl);
+  tpl = stripBraceAttr(
+    tpl,
+    /^\s+(?:on:[a-z|]+|on[a-z]+|bind:[a-z]+|class:[a-z0-9_-]+|style:[a-z0-9_-]+|in:[a-z]+|out:[a-z]+|transition:[a-z]+|animate:[a-z]+|use:[a-z]+)=\{/,
+  );
+
   return tpl
     .replace(/<RouterLink\b/gi, '<a')
     .replace(/<\/RouterLink>/gi, '</a>')
     .replace(/\s+(?:v-if|v-else-if|v-else|v-for|v-model|v-on:[a-z.-]+|v-bind:[a-z.-]+|@[a-z.-]+|:[a-z.-]+)=(?:"[^"]*"|'[^']*')/gi, '')
-    .replace(/\s+on:[a-z|]+=\{[^}]*\}/gi, '')
-    .replace(/\{#(?:each|if)[^}]*\}/g, '')
-    .replace(/\{:(?:else)[^}]*\}/g, '')
-    .replace(/\{\/(?:each|if)\}/g, '')
+    .replace(/\s+(?:use|transition|in|out|animate):[a-z0-9_-]+(?:\b)/gi, '')
+    .replace(/=\{\s*(['"`])([^'"`]+)\1\s*\}/g, '="$2"')
+    .replace(/\{#(?:each|if|await|key)[^}]*\}/g, '')
+    .replace(/\{:(?:else|then|catch)[^}]*\}/g, '')
+    .replace(/\{\/(?:each|if|await|key)\}/g, '')
     .replace(/\{\{\s*([^}]+)\s*\}\}/g, (_m, expr: string) => sampleForExpr(expr))
-    .replace(/\{([^{}]+)\}/g, (_m, expr: string) => sampleForExpr(expr));
+    .replace(/\{([^{}]+)\}/g, (_m, expr: string) => {
+      const t = expr.trim();
+      if (/^['"`].*['"`]$/.test(t)) return t.slice(1, -1);
+      return sampleForExpr(t);
+    });
 }
 
 export function renderGeneratedFileToPreviewHtml(

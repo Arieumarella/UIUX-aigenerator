@@ -618,12 +618,16 @@ export function resolveStackProfile(cfg, fallbackPresetId) {
  */
 export function resolveAppAssetTarget(filePaths, profile) {
     const hasFrontendDir = filePaths.some((p) => p.startsWith('frontend/'));
+    const hasFrontendSvelteKit = filePaths.some((p) => /^frontend\/(?:svelte\.config\.[cm]?[jt]s|src\/routes\/)/.test(p));
     const hasStaticDir = filePaths.some((p) => p.startsWith('static/'));
     const hasPublicDir = filePaths.some((p) => p.startsWith('public/'));
     const hasRootIndexHtml = filePaths.includes('index.html');
     const hasBuildTool = filePaths.some((p) => /(?:^|\/)(?:vite\.config\.[jt]s|next\.config\.[cm]?[jt]s|svelte\.config\.[jt]s|nuxt\.config\.[jt]s|src\/main\.[jt]sx?)$/.test(p));
     if (profile.ecosystem === 'supabase' || profile.ecosystem === 'ci3') {
         return { assetDir: 'assets', urlPrefix: './assets/' };
+    }
+    if (hasFrontendSvelteKit) {
+        return { assetDir: 'frontend/static/assets', urlPrefix: '/assets/' };
     }
     if (hasFrontendDir || profile.ownership.client.includes('frontend/')) {
         return { assetDir: 'frontend/public/assets', urlPrefix: '/assets/' };

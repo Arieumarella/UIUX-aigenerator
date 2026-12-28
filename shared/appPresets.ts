@@ -696,6 +696,9 @@ export function resolveAppAssetTarget(
   profile: Pick<StackProfile, 'ecosystem' | 'ownership'>,
 ): { assetDir: string; urlPrefix: string } {
   const hasFrontendDir = filePaths.some((p) => p.startsWith('frontend/'));
+  const hasFrontendSvelteKit = filePaths.some((p) =>
+    /^frontend\/(?:svelte\.config\.[cm]?[jt]s|src\/routes\/)/.test(p),
+  );
   const hasStaticDir = filePaths.some((p) => p.startsWith('static/'));
   const hasPublicDir = filePaths.some((p) => p.startsWith('public/'));
   const hasRootIndexHtml = filePaths.includes('index.html');
@@ -707,6 +710,9 @@ export function resolveAppAssetTarget(
 
   if (profile.ecosystem === 'supabase' || profile.ecosystem === 'ci3') {
     return { assetDir: 'assets', urlPrefix: './assets/' };
+  }
+  if (hasFrontendSvelteKit) {
+    return { assetDir: 'frontend/static/assets', urlPrefix: '/assets/' };
   }
   if (hasFrontendDir || profile.ownership.client.includes('frontend/')) {
     return { assetDir: 'frontend/public/assets', urlPrefix: '/assets/' };

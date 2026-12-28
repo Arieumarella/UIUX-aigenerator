@@ -287,4 +287,43 @@ assert.ok(bladeParity.includes('OK') && !bladeParity.includes('NO'), 'Blade @if/
 const cssParity = extractSafeCssVarsFromFiles(parityFiles);
 assert.ok(cssParity.includes('--color-brand: #4f46e5;') && cssParity.includes('--radius-card: 16px;') && !cssParity.includes('@import'), 'extractSafeCssVarsFromFiles reads @theme + :root and strips @import');
 
+// 12. Svelte 5 / SvelteKit + Rust Rocket parity checks
+assert.deepEqual(
+  resolveAppAssetTarget(['frontend/svelte.config.js', 'frontend/src/routes/+page.svelte'], {
+    ecosystem: 'rust',
+    ownership: { db: ['backend/migrations/'], api: ['backend/src/'], client: ['frontend/'], infra: [] },
+  }),
+  { assetDir: 'frontend/static/assets', urlPrefix: '/assets/' },
+  'SvelteKit uses frontend/static/assets',
+);
+const svelteFiles = [
+  {
+    path: 'frontend/src/routes/+layout.svelte',
+    content: '<script lang="ts">let { children } = $props();</script><div class="flex"><Sidebar />{@render children()}</div>',
+  },
+  {
+    path: 'frontend/src/lib/components/Sidebar.svelte',
+    content: '<aside><LayoutDashboard class="w-4 h-4" />NAV_SHELL</aside>',
+  },
+  {
+    path: 'frontend/src/routes/+page.svelte',
+    content: `
+      <script lang="ts">let active = $state(true);</script>
+      <section>
+        {#if active}<span>AKTIF</span>{:else}<span>NONAKTIF</span>{/if}
+        <button class="px-4 {active ? 'bg-indigo-600' : 'bg-slate-200'}" onclick={() => (active = !active)}>Klik</button>
+        {#each items as item}<div>{item.title}</div>{:else}<div>KOSONG</div>{/each}
+      </section>
+    `,
+  },
+];
+const svelteOut = renderGeneratedFileToPreviewHtml(svelteFiles[2], svelteFiles, parityAssets);
+assert.ok(svelteOut.includes('NAV_SHELL'), 'SvelteKit +layout.svelte and nested Sidebar inlined');
+assert.ok(svelteOut.includes('<i data-lucide="layout-dashboard" class="w-4 h-4"></i>'), 'nested Lucide icon inside Svelte Sidebar rendered');
+assert.ok(svelteOut.includes('AKTIF') && !svelteOut.includes('NONAKTIF'), 'Svelte {#if}/{:else} keeps primary branch only');
+assert.ok(svelteOut.includes('class="px-4 bg-indigo-600"') && !svelteOut.includes('bg-slate-200'), 'Svelte dynamic class resolved');
+assert.ok(!svelteOut.includes('onclick='), 'Svelte 5 onclick handler stripped cleanly');
+assert.ok(!svelteOut.includes('KOSONG'), 'Svelte {#each}/{:else} drops empty branch');
+assert.ok(!svelteOut.includes('Sample Data'), `no stray Sample Data in Svelte output: ${svelteOut}`);
+
 console.log('check-core: OK');
