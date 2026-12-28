@@ -12,8 +12,10 @@ import { composeSystemPrompt, ensureProjectDna, pickModelForJob } from '../servi
 import { getRouterConfig } from '../services/settingsService.js';
 import { hasElementUid, replaceElementByUid, replaceSharedPart, safeRepoPath, sanitizeAiHtml, summarizeScreenHtml } from '../services/htmlDom.js';
 import { cancelBatch, getBatch, startBatch } from '../services/batchRunner.js';
-import { buildSpecContext, screensDigestForSpec } from '../services/appSpec.js';
+import { buildSpecContext, compactHtmlForClient, screensDigestForSpec } from '../services/appSpec.js';
+import { extractProjectDesignTokens } from '../services/designTokens.js';
 import { APP_PRESETS, isAppPresetId, resolveAppAssetTarget, resolveStackProfile } from '../../shared/appPresets.js';
+import { buildFontsHeadTags } from '../../shared/fonts.js';
 import { cleanupOldExports } from '../services/bootstrap.js';
 import { UPLOADS_DIR, safeAssetPath } from './assets.js';
 import type { ChatMessage } from '../services/routerClient.js';
@@ -444,7 +446,41 @@ aiRoutes.post('/start', async (c) => {
         typeof input.stack === 'string' && VALID_COMPILE_STACKS.has(input.stack)
           ? input.stack
           : project.targetStack;
-      messages = [{ role: 'user', content: COMPILE_PROMPT(project, screenRows, manifest, compileStack) }];
+      let rawTokens: Record<string, string> = {};
+      try {
+        const parsedTok = JSON.parse(project.designTokensJson || '{}');
+        if (parsedTok && typeof parsedTok === 'object' && !Array.isArray(parsedTok)) rawTokens = parsedTok;
+      } catch {
+        rawTokens = {};
+      }
+      const rawCssLines = Object.entries(rawTokens)
+        .filter(([k, v]) => /^--[a-zA-Z0-9_-]+$/.test(k.trim()) && typeof v === 'string' && v.trim())
+        .map(([k, v]) => `  ${k.trim()}: ${String(v).replace(/[<>{};]/g, '').trim()};`);
+      const extractedTokens = extractProjectDesignTokens(project, screenRows);
+      const tokensCss = [
+        rawCssLines.length ? `:root {\n${rawCssLines.join('\n')}\n}` : '',
+        extractedTokens.files.css,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const compactScreens = screenRows.map((s) => ({
+        title: s.title,
+        slug: s.slug,
+        htmlContent: compactHtmlForClient(s.htmlContent),
+      }));
+      const safeManifest = manifest.map((a) => ({
+        ...a,
+        filename: path.posix.basename(String(a.filename || '').replace(/\\/g, '/')),
+      }));
+      messages = [
+        {
+          role: 'user',
+          content: COMPILE_PROMPT(project, compactScreens, safeManifest, compileStack, {
+            tokensCss,
+            fontsHeadTags: buildFontsHeadTags(rawTokens),
+          }),
+        },
+      ];
       break;
     }
     case 'vision_to_ui': {

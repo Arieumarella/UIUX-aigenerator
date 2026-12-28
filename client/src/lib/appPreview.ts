@@ -1,7 +1,7 @@
 import type { AppSpec } from '../../../shared/types';
 import { buildFontsHeadTags } from '../../../shared/fonts';
 import { formatTokensCss, sanitizePreviewHtml } from './sanitizeHtml';
-import type { ScreenRow } from './api';
+import type { AssetRow, ScreenRow } from './api';
 
 export interface GeneratedFileItem {
   path: string;
@@ -52,6 +52,67 @@ function repeatBlock(inner: string, times = 2): string {
   return Array.from({ length: times }, () => inner).join('\n');
 }
 
+function toKebabCase(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Za-z])(\d)/g, '$1-$2')
+    .toLowerCase();
+}
+
+function resolveLocalAssetUrls(html: string, assets?: AssetRow[]): string {
+  if (!html || !assets?.length) return html;
+  let out = html;
+  for (const a of assets) {
+    const cleanName = String(a.filename || '').replace(/\\/g, '/').split('/').pop();
+    if (!cleanName) continue;
+    const targetUrl = `/api/assets/${a.projectId}/${a.id}`;
+    const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:\\.{0,2}/)?assets/${escaped}(?=["'\\s)?#]|$)`, 'g');
+    out = out.replace(re, targetUrl);
+  }
+  return out;
+}
+
+const UNITLESS_CSS_PROPS = new Set([
+  'font-weight', 'opacity', 'z-index', 'line-height', 'flex', 'flex-grow', 'flex-shrink',
+  'order', 'grid-column', 'grid-row', 'aspect-ratio', 'scale', 'columns', 'tab-size',
+]);
+
+function convertJsxStyleObject(styleExpr: string): string {
+  const decls: string[] = [];
+  const pairRe = /([a-zA-Z_$][a-zA-Z0-9_$]*)\s*:\s*(?:'([^']*)'|"([^"]*)"|(-?\d+(?:\.\d+)?))/g;
+  let m: RegExpExecArray | null;
+  while ((m = pairRe.exec(styleExpr)) !== null) {
+    const cssKey = m[1].replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`);
+    const val =
+      m[2] ??
+      m[3] ??
+      (m[4] !== undefined ? (UNITLESS_CSS_PROPS.has(cssKey) ? m[4] : `${m[4]}px`) : '');
+    if (val) decls.push(`${cssKey}:${val}`);
+  }
+  return decls.join(';');
+}
+
+function extractStaticTemplateClasses(tplBody: string): string {
+  const staticParts: string[] = [];
+  // Keep literal chunks outside ${...}, and pick only the primary branch string from ternaries so classes don't collide
+  const buf = tplBody.replace(/\$\{([^}]*)\}/g, (_m, expr: string) => {
+    const firstStr = expr.match(/['"]([^'"]+)['"]/);
+    if (firstStr) staticParts.push(firstStr[1]);
+    return ' ';
+  });
+  staticParts.unshift(buf);
+  return staticParts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function findLocalComponentFile(allFiles: GeneratedFileItem[], compName: string, excludePath: string): GeneratedFileItem | undefined {
+  return allFiles.find((f) => {
+    if (f.path === excludePath) return false;
+    const base = f.path.split('/').pop()?.replace(/\.(tsx|jsx|vue|svelte)$/, '');
+    return base === compName;
+  });
+}
+
 function renderBladeToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[]): string {
   // Strip Blade comments FIRST so commented-out @extends/@include/@foreach do not execute.
   let html = file.content.replace(/\{\{--[\s\S]*?--\}\}/g, '');
@@ -74,6 +135,12 @@ function renderBladeToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[
   // Expand @foreach(...) ... @endforeach twice (supports nested parens like collect($items))
   html = html.replace(/@foreach\s*\((?:[^()]|\([^()]*\))*\)([\s\S]*?)@endforeach/g, (_m, inner: string) => repeatBlock(inner, 2));
   html = html.replace(/@forelse\s*\((?:[^()]|\([^()]*\))*\)([\s\S]*?)(?:@empty[\s\S]*?)?@endforelse/g, (_m, inner: string) => repeatBlock(inner, 2));
+
+  // Keep only the primary branch of flat @if ... @else ... @endif so UI isn't duplicated
+  html = html.replace(
+    /@if\s*\((?:[^()]|\([^()]*\))*\)((?:(?!@if\b)[\s\S])*?)@else(?:(?!@if\b)[\s\S])*?@endif/g,
+    '$1',
+  );
 
   // Strip Blade directives (supports one level of nested parens like auth()->check())
   html = html
@@ -214,21 +281,54 @@ function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[])
   let jsx = extractBalancedReturnJsx(file.content);
   if (!jsx) return '';
 
-  // Inline simple local layout/component self-closing tags like <Navbar logo="/logo.png" /> or <Sidebar />
-  jsx = jsx.replace(/<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*?)\/>/g, (_m, compName: string) => {
-    const compFile = allFiles.find((f) => {
-      const base = f.path.split('/').pop()?.replace(/\.(tsx|jsx)$/, '');
-      return base === compName && f.path !== file.path;
+  // Inline layout/wrapper components (<AppLayout>...</AppLayout>) replacing {children}
+  for (let pass = 0; pass < 2; pass++) {
+    jsx = jsx.replace(
+      /<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*)>([\s\S]*?)<\/\1>/g,
+      (full, compName: string, attrs: string, innerChildren: string) => {
+        if (attrs.trimEnd().endsWith('/')) return full;
+        if (compName === 'Link' || compName === 'NavLink') return full;
+        const compFile = findLocalComponentFile(allFiles, compName, file.path);
+        if (!compFile) return innerChildren;
+        const compJsx = extractBalancedReturnJsx(compFile.content);
+        if (!compJsx || !/\{\s*children\s*\}/.test(compJsx)) return innerChildren;
+        return compJsx.replace(/\{\s*children\s*\}/g, innerChildren);
+      },
+    );
+  }
+
+  // Inline local self-closing components (<Navbar />, <Sidebar />) or convert Lucide icon tags to <i data-lucide="...">
+  // Run 2 passes so icons nested inside an inlined <Navbar /> or <Sidebar /> are converted too.
+  for (let pass = 0; pass < 2; pass++) {
+    jsx = jsx.replace(
+      /<([A-Z][A-Za-z0-9]*)\b((?:"[^"]*"|'[^']*'|`[^`]*`|\{[^{}]*\}|[^>])*?)\/>/g,
+      (_m, compName: string, attrs: string) => {
+        const compFile = findLocalComponentFile(allFiles, compName, file.path);
+        if (compFile) {
+          const inner = extractBalancedReturnJsx(compFile.content);
+          if (inner) return inner;
+        }
+        // Treat unmatched PascalCase self-closing tags as Lucide icon components
+        const classMatch = attrs.match(/\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)'|\{`([^`]*)`\})/);
+        const iconCls = classMatch ? (classMatch[1] ?? classMatch[2] ?? extractStaticTemplateClasses(classMatch[3] || '')) : 'w-4 h-4';
+        const iconName = toKebabCase(compName.replace(/Icon$/, ''));
+        return `<i data-lucide="${iconName}" class="${iconCls}"></i>`;
+      },
+    );
+  }
+
+  // Convert template-literal className={`...`} and inline style={{...}} before generic {expr} stripping
+  jsx = jsx
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+    .replace(/\bclassName=\{\s*`([^`]*)`\s*\}/g, (_m, tpl: string) => `class="${extractStaticTemplateClasses(tpl)}"`)
+    .replace(/\bstyle=\{\{\s*([\s\S]*?)\s*\}\}/g, (_m, body: string) => {
+      const css = convertJsxStyleObject(body);
+      return css ? `style="${css}"` : '';
     });
-    if (!compFile) return '';
-    const inner = extractBalancedReturnJsx(compFile.content);
-    return inner || '';
-  });
 
   // Strip JSX comments & JS event handlers (brace-balanced)
   jsx = stripJsxEventHandlers(
     jsx
-      .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
       .replace(/\bclassName=/g, 'class=')
       .replace(/\bhtmlFor=/g, 'for=')
       .replace(/<(Link|NavLink)\b/gi, '<a')
@@ -244,7 +344,10 @@ function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[])
   );
 
   // Strip simple conditional {cond && (...)} keeping inner
-  jsx = jsx.replace(/\{[^{}\n]{1,60}&&\s*\(([\s\S]*?)\)\}/g, '$1');
+  jsx = jsx.replace(/\{[^{}\n]{1,80}&&\s*\(([\s\S]*?)\)\}/g, '$1');
+
+  // Preserve string literal JSX expressions in attributes (e.g. src={"/assets/logo.png"})
+  jsx = jsx.replace(/=\{\s*(['"`])([^'"`]+)\1\s*\}/g, '="$2"');
 
   // Replace remaining {expr} interpolations with readable text
   jsx = jsx.replace(/\{([^{}]+)\}/g, (_m, expr: string) => {
@@ -258,7 +361,7 @@ function renderJsxToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[])
   return jsx;
 }
 
-function renderVueOrSvelteToHtml(file: GeneratedFileItem): string {
+function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[]): string {
   let tpl = file.content;
   const openIdx = tpl.search(/<template\b[^>]*>/i);
   const closeIdx = tpl.toLowerCase().lastIndexOf('</template>');
@@ -270,6 +373,13 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem): string {
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/<style[\s\S]*?<\/style>/gi, '');
   }
+  tpl = tpl.replace(/<([A-Z][A-Za-z0-9]*)\b([^>]*?)\/>/g, (_m, compName: string, attrs: string) => {
+    const compFile = findLocalComponentFile(allFiles, compName, file.path);
+    if (compFile) return renderVueOrSvelteToHtml(compFile, []);
+    const classMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/);
+    const iconCls = classMatch ? (classMatch[1] ?? classMatch[2]) : 'w-4 h-4';
+    return `<i data-lucide="${toKebabCase(compName.replace(/Icon$/, ''))}" class="${iconCls}"></i>`;
+  });
   return tpl
     .replace(/<RouterLink\b/gi, '<a')
     .replace(/<\/RouterLink>/gi, '</a>')
@@ -282,20 +392,43 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem): string {
     .replace(/\{([^{}]+)\}/g, (_m, expr: string) => sampleForExpr(expr));
 }
 
-export function renderGeneratedFileToPreviewHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[]): string {
+export function renderGeneratedFileToPreviewHtml(
+  file: GeneratedFileItem,
+  allFiles: GeneratedFileItem[],
+  assets?: AssetRow[],
+): string {
   const lower = file.path.toLowerCase();
-  if (lower.endsWith('.blade.php')) return renderBladeToHtml(file, allFiles);
-  if (lower.endsWith('.php')) return renderPhpViewToHtml(file, allFiles);
-  if (lower.endsWith('.tsx') || lower.endsWith('.jsx')) return renderJsxToHtml(file, allFiles);
-  if (lower.endsWith('.vue') || lower.endsWith('.svelte')) return renderVueOrSvelteToHtml(file);
-  if (lower.endsWith('.html') || lower.endsWith('.templ')) {
+  let html = '';
+  if (lower.endsWith('.blade.php')) html = renderBladeToHtml(file, allFiles);
+  else if (lower.endsWith('.php')) html = renderPhpViewToHtml(file, allFiles);
+  else if (lower.endsWith('.tsx') || lower.endsWith('.jsx')) html = renderJsxToHtml(file, allFiles);
+  else if (lower.endsWith('.vue') || lower.endsWith('.svelte')) html = renderVueOrSvelteToHtml(file, allFiles);
+  else if (lower.endsWith('.html') || lower.endsWith('.templ')) {
     const bodyMatch = file.content.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
     const raw = bodyMatch ? bodyMatch[1] : file.content;
-    return raw
+    html = raw
       .replace(/\{\{\s*([^}]+)\s*\}\}/g, (_m, expr: string) => sampleForExpr(expr))
       .replace(/@[a-zA-Z]+\([^)]*\)/g, '');
   }
-  return '';
+  return resolveLocalAssetUrls(html, assets);
+}
+
+/** Extract safe `:root` and Tailwind v4 `@theme` CSS variables from generated stylesheets for preview parity. */
+export function extractSafeCssVarsFromFiles(files: GeneratedFileItem[]): string {
+  const chunks: string[] = [];
+  for (const f of files) {
+    if (!/(?:^|\/)(?:index|global|globals|app|main|tokens|theme|styles?)\.css$/i.test(f.path)) continue;
+    for (const m of f.content.matchAll(/(?::root|@theme)\s*\{([^}]*)\}/g)) {
+      const block = m[1]
+        .replace(/@import[^;]*;/gi, '')
+        .replace(/url\(['"]?(?:javascript:|vbscript:|data:(?!image\/(?:png|jpeg|jpg|webp|gif);base64,))[^)]*\)/gi, '')
+        .replace(/expression\([^)]*\)/gi, '')
+        .replace(/[<>{}]/g, '')
+        .trim();
+      if (block) chunks.push(block);
+    }
+  }
+  return chunks.join('\n');
 }
 
 function isFrontendPageFile(file: GeneratedFileItem): boolean {
@@ -342,6 +475,7 @@ export function buildAppPreviewPages(
   files: GeneratedFileItem[],
   screens: ScreenRow[],
   spec: AppSpec | null,
+  assets?: AssetRow[],
 ): PreviewPageItem[] {
   const pageFiles = files.filter(isFrontendPageFile);
   const bySlug = new Map<string, PreviewPageItem>();
@@ -377,7 +511,7 @@ export function buildAppPreviewPages(
 
   // 3. Match & render generated code files
   for (const f of pageFiles) {
-    const rendered = renderGeneratedFileToPreviewHtml(f, files).trim();
+    const rendered = renderGeneratedFileToPreviewHtml(f, files, assets).trim();
     if (!rendered || rendered.length < 25) continue;
     const fSlug = slugFromFilePath(f.path);
     const fTokens = new Set(fSlug.split('-').filter(Boolean));
@@ -413,13 +547,14 @@ export function buildPreviewSrcDoc(
   bodyHtml: string,
   tokens: Record<string, string>,
   darkMode = false,
+  extraRootCss = '',
 ): string {
   const safeBody = sanitizePreviewHtml(bodyHtml);
   const tokensCss = formatTokensCss(tokens);
   const needsBootstrap = /\b(btn-primary|container-fluid|navbar-expand|form-control|table-striped|col-md-)\b/.test(safeBody);
 
   return `<!doctype html>
-<html lang="id" class="${darkMode ? 'dark' : ''}">
+<html lang="id" class="${darkMode ? 'dark' : ''}" style="color-scheme:${darkMode ? 'dark' : 'light'}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -429,7 +564,7 @@ export function buildPreviewSrcDoc(
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
   ${buildFontsHeadTags(tokens)}
   <style>
-    :root { ${tokensCss} }
+    :root { ${tokensCss} ${extraRootCss} }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 0; min-height: 100vh; }
     a, [data-nav], button { cursor: pointer; }
@@ -439,7 +574,9 @@ export function buildPreviewSrcDoc(
 ${safeBody}
 <script>
 (function(){
-  try { if (window.lucide) window.lucide.createIcons(); } catch(e) {}
+  function runLucide(){ try { if (window.lucide) window.lucide.createIcons(); } catch(e) {} }
+  runLucide();
+  window.addEventListener('load', runLucide);
   document.addEventListener('submit', function(ev) { ev.preventDefault(); }, true);
   document.addEventListener('click', function(ev) {
     var nav = ev.target && ev.target.closest ? ev.target.closest('[data-nav], a[href]') : null;

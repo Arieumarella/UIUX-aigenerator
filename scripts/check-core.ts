@@ -27,8 +27,15 @@ const {
 } = await import('../server/services/authService.js');
 const { getAppBuild, updateAppBuildFile } = await import('../server/services/appBuilder.js');
 const { getDbMaintenanceStats, pruneOldJobs } = await import('../server/services/bootstrap.js');
-const { mapFrontendToTargetStack, presetToFullstackConfig, resolveBestPresetId, resolveStackProfile } = await import('../shared/appPresets.js');
-const { renderGeneratedFileToPreviewHtml } = await import('../client/src/lib/appPreview.js');
+const {
+  mapFrontendToTargetStack,
+  presetToFullstackConfig,
+  resolveAppAssetTarget,
+  resolveBestPresetId,
+  resolveStackProfile,
+} = await import('../shared/appPresets.js');
+const { compactHtmlForClient } = await import('../server/services/appSpec.js');
+const { extractSafeCssVarsFromFiles, renderGeneratedFileToPreviewHtml } = await import('../client/src/lib/appPreview.js');
 
 // 1. safeRepoPath blocks traversal & invalid chars
 assert.equal(safeRepoPath('src/App.tsx'), 'src/App.tsx');
@@ -225,5 +232,59 @@ const remainingIds = new Set(db.select({ id: aiJobs.id }).from(aiJobs).all().map
 assert.ok(!remainingIds.has(oldGenId), 'old generate_screen removed');
 assert.ok(!remainingIds.has(oldBuildId), 'older superseded build_app removed');
 assert.ok(remainingIds.has(runningJobId), 'running job preserved');
+
+// 11. Canvas-to-export & preview parity regressions
+assert.equal(
+  compactHtmlForClient('<div data-uid="a">\n  <span>Rp</span> <span>10.000</span>\n</div>'),
+  '<div><span>Rp</span> <span>10.000</span></div>',
+  'compactHtmlForClient strips data-uid while preserving inline spaces',
+);
+assert.deepEqual(
+  resolveAppAssetTarget(['index.html'], { ecosystem: 'node', ownership: { db: [], api: [], client: ['index.html'], infra: [] } }),
+  { assetDir: 'assets', urlPrefix: './assets/' },
+);
+assert.deepEqual(
+  resolveAppAssetTarget(['index.html', 'vite.config.ts', 'src/main.tsx'], { ecosystem: 'node', ownership: { db: [], api: [], client: ['src/', 'index.html'], infra: [] } }),
+  { assetDir: 'public/assets', urlPrefix: '/assets/' },
+);
+assert.deepEqual(
+  resolveAppAssetTarget(['frontend/src/App.tsx'], { ecosystem: 'go', ownership: { db: [], api: [], client: ['frontend/'], infra: [] } }),
+  { assetDir: 'frontend/public/assets', urlPrefix: '/assets/' },
+);
+
+const parityFiles = [
+  {
+    path: 'src/components/AppLayout.tsx',
+    content: 'export function AppLayout({ children }) { return (<div className="flex"><Navbar /><main>{children}</main></div>); }',
+  },
+  {
+    path: 'src/components/Navbar.tsx',
+    content: 'export function Navbar() { return (<nav><HomeIcon className="w-4 h-4" />Menu</nav>); }',
+  },
+  {
+    path: 'src/pages/Home.tsx',
+    content: 'export default function Home(){ return (<AppLayout path="/home"><div style={{ fontWeight: 600, opacity: 0.9, borderRadius: 12 }}><img src="/assets/logo.png" /><button className={`px-4 ${active ? \'bg-indigo-600\' : \'bg-slate-100\'}`}>Go</button></div></AppLayout>); }',
+  },
+  {
+    path: 'resources/views/home.blade.php',
+    content: '@if($ok)<span>OK</span>@else<span>NO</span>@endif',
+  },
+  {
+    path: 'src/index.css',
+    content: '@theme { --color-brand: #4f46e5; }\n:root { --radius-card: 16px; }\n@import url("https://evil");',
+  },
+];
+const parityAssets = [
+  { id: 'a1', projectId: 'p1', filename: 'logo.png', originalName: 'logo.png', label: '', usageNote: '', mimeType: 'image/png', assetType: 'logo', sizeBytes: 1, createdAt: 0 },
+];
+const parityOut = renderGeneratedFileToPreviewHtml(parityFiles[2], parityFiles, parityAssets);
+assert.ok(parityOut.includes('<i data-lucide="home" class="w-4 h-4"></i>'), 'nested icon inside Navbar converted');
+assert.ok(parityOut.includes('font-weight:600;opacity:0.9;border-radius:12px'), 'unitless CSS props preserved without px');
+assert.ok(parityOut.includes('src="/api/assets/p1/a1"'), 'local asset restored for preview');
+assert.ok(parityOut.includes('class="px-4 bg-indigo-600"') && !parityOut.includes('bg-slate-100'), 'primary ternary class picked');
+const bladeParity = renderGeneratedFileToPreviewHtml(parityFiles[3], parityFiles, parityAssets);
+assert.ok(bladeParity.includes('OK') && !bladeParity.includes('NO'), 'Blade @if/@else keeps primary branch only');
+const cssParity = extractSafeCssVarsFromFiles(parityFiles);
+assert.ok(cssParity.includes('--color-brand: #4f46e5;') && cssParity.includes('--radius-card: 16px;') && !cssParity.includes('@import'), 'extractSafeCssVarsFromFiles reads @theme + :root and strips @import');
 
 console.log('check-core: OK');

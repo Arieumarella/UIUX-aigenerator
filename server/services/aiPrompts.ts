@@ -446,21 +446,26 @@ export function COMPILE_PROMPT(
   screens: { title: string; slug: string; htmlContent: string }[],
   manifest: { id: string; projectId: string; filename: string; originalName: string }[],
   stack: string,
+  extras?: { tokensCss?: string; fontsHeadTags?: string },
 ): string {
   const assetRule =
     stack === 'html'
       ? './assets/<filename>'
       : '/assets/<filename>';
-  return `Convert this complete Kodingin prototype into production-ready ${stack} code.
+  return `Convert this complete Kodingin prototype into production-ready ${stack} code with STRICT 1:1 VISUAL FIDELITY to the Canvas HTML.
 
 PROJECT: ${project.name} — ${project.description || ''}
-SCREENS:
-${screens.map((s) => `### ${s.title} (slug: ${s.slug})\n${s.htmlContent.slice(0, 12000)}`).join('\n\n')}
+${extras?.tokensCss ? `\nDESIGN TOKENS CSS (include in global CSS / :root so colors, radius & fonts match the Canvas):\n${extras.tokensCss}\n` : ''}${extras?.fontsHeadTags ? `\nGOOGLE FONTS HEAD TAGS (include in index.html / root layout <head>):\n${extras.fontsHeadTags}\n` : ''}
+SCREENS (PORT 1:1 — preserve layout, Tailwind classes, colors, spacing, icons, images & copy):
+${screens.map((s) => `### ${s.title} (slug: ${s.slug})\n${s.htmlContent.slice(0, 30000)}`).join('\n\n')}
 
 ASSET MAP (rewrite /api/assets/<projectId>/<id> -> ${assetRule}):
-${manifest.map((a) => `/api/assets/${a.projectId}/${a.id} -> ${a.filename}`).join('\n') || '(no uploaded assets)'}
+${manifest.map((a) => `/api/assets/${a.projectId}/${a.id} -> ${assetRule.replace('<filename>', a.filename)}`).join('\n') || '(no uploaded assets)'}
 
-Requirements per system skill #07. Component structure: shared layout components for data-shared-part parts; one page/component per screen; idiomatic router links from data-nav; lucide icon imports for the target stack.
+Requirements per system skill #07:
+1. Preserve exact visual layout, Tailwind CSS classes, colors, gradients, borders, shadows, spacing, section order, icons, images, and real domain copy from every screen above.
+2. Component structure: shared layout components for data-shared-part parts; one page/component per screen; idiomatic router links from data-nav; Lucide icon imports for the target stack.
+3. Ensure Tailwind CSS, the DESIGN TOKENS CSS variables (:root), and Google Fonts <link> tags are loaded in the generated app so output matches the Canvas pixel-for-pixel.
 Return STRICT JSON only: {"files":[{"path":"relative/path","content":"full file content"}]}`;
 }
 

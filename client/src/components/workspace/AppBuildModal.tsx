@@ -4,30 +4,31 @@ import {
   AlertTriangle, CheckCircle2, Code2, Copy, Download, Eye, FileCode2, LayoutGrid, Loader2,
   Monitor, Moon, Pencil, RefreshCw, Rocket, RotateCcw, Save, Settings2, Smartphone, Sun, Tablet, Wand2, X, XCircle,
 } from 'lucide-react';
-import { api, type AppFilesResponse, type AppStateResponse, type ScreenRow } from '../../lib/api';
+import { api, type AppFilesResponse, type AppStateResponse, type AssetRow, type ScreenRow } from '../../lib/api';
 import { normalizeAppSpec } from '../../../../shared/appSpecNormalize';
 import { presetToFullstackConfig, resolveBestPresetId } from '../../../../shared/appPresets';
 import type { FullstackStackConfig } from '../../../../shared/types';
 import FullstackStackPicker from '../FullstackStackPicker';
-import { buildAppPreviewPages, buildPreviewSrcDoc } from '../../lib/appPreview';
+import { buildAppPreviewPages, buildPreviewSrcDoc, extractSafeCssVarsFromFiles } from '../../lib/appPreview';
 import { parseAiJson, waitForJob } from '../../lib/jobs';
 import { toast } from '../../lib/toast';
 
 type ModalTab = 'config' | 'files' | 'preview';
 type PreviewViewport = 'desktop' | 'tablet' | 'mobile';
-type PreviewSource = 'auto' | 'code' | 'canvas';
+type PreviewSource = 'auto' | 'code' | 'canvas' | 'compare';
 
 interface Props {
   projectId: string;
   projectName: string;
   screens?: ScreenRow[];
+  assets?: AssetRow[];
   tokens?: Record<string, string>;
   onClose: () => void;
 }
 
 const VP_WIDTH: Record<PreviewViewport, number> = { desktop: 1280, tablet: 768, mobile: 390 };
 
-export default function AppBuildModal({ projectId, projectName, screens = [], tokens = {}, onClose }: Props) {
+export default function AppBuildModal({ projectId, projectName, screens = [], assets = [], tokens = {}, onClose }: Props) {
   const qc = useQueryClient();
   const hydrated = useRef(false);
   const analyzeAbortRef = useRef<AbortController | null>(null);
@@ -140,9 +141,11 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
   }, [activeFile?.path]);
 
   const previewPages = useMemo(
-    () => buildAppPreviewPages(generatedFiles, screens, parsedSpec || appState?.spec || null),
-    [generatedFiles, screens, parsedSpec, appState?.spec],
+    () => buildAppPreviewPages(generatedFiles, screens, parsedSpec || appState?.spec || null, assets),
+    [generatedFiles, screens, parsedSpec, appState?.spec, assets],
   );
+
+  const generatedRootCss = useMemo(() => extractSafeCssVarsFromFiles(generatedFiles), [generatedFiles]);
 
   useEffect(() => {
     if (!previewPages.length) return;
@@ -181,8 +184,9 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
     return activePreviewPage.codeHtml || activePreviewPage.canvasHtml || '';
   }, [activePreviewPage, previewSource]);
 
-  const activePreviewKind = useMemo<'code' | 'canvas-fallback' | 'canvas' | 'empty'>(() => {
+  const activePreviewKind = useMemo<'code' | 'canvas-fallback' | 'canvas' | 'compare' | 'empty'>(() => {
     if (!activePreviewPage) return 'empty';
+    if (previewSource === 'compare') return 'compare';
     if (previewSource === 'code') return activePreviewPage.codeHtml ? 'code' : 'empty';
     if (previewSource === 'canvas') return activePreviewPage.canvasHtml ? 'canvas' : 'empty';
     if (activePreviewPage.codeHtml) return 'code';
@@ -191,8 +195,32 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
   }, [activePreviewPage, previewSource]);
 
   const previewSrcDoc = useMemo(
-    () => (resolvedPreviewBody ? buildPreviewSrcDoc(resolvedPreviewBody, tokens, previewDark) : ''),
-    [resolvedPreviewBody, tokens, previewDark],
+    () =>
+      resolvedPreviewBody
+        ? buildPreviewSrcDoc(
+            resolvedPreviewBody,
+            tokens,
+            previewDark,
+            activePreviewKind === 'code' ? generatedRootCss : '',
+          )
+        : '',
+    [resolvedPreviewBody, tokens, previewDark, activePreviewKind, generatedRootCss],
+  );
+
+  const compareCanvasSrcDoc = useMemo(
+    () =>
+      previewSource === 'compare' && activePreviewPage?.canvasHtml
+        ? buildPreviewSrcDoc(activePreviewPage.canvasHtml, tokens, previewDark)
+        : '',
+    [previewSource, activePreviewPage?.canvasHtml, tokens, previewDark],
+  );
+
+  const compareCodeSrcDoc = useMemo(
+    () =>
+      previewSource === 'compare' && activePreviewPage?.codeHtml
+        ? buildPreviewSrcDoc(activePreviewPage.codeHtml, tokens, previewDark, generatedRootCss)
+        : '',
+    [previewSource, activePreviewPage?.codeHtml, tokens, previewDark, generatedRootCss],
   );
 
   const analyze = async () => {
@@ -786,12 +814,13 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
-                {/* Source toggle: auto / rendered build code / high-fidelity canvas */}
+                {/* Source toggle: auto / rendered build code / high-fidelity canvas / side-by-side compare */}
                 <div className="kf-seg">
                   {([
                     ['auto', 'Otomatis'],
                     ['code', 'Kode Build'],
                     ['canvas', 'Desain Kanvas'],
+                    ['compare', 'Bandingkan'],
                   ] as const).map(([src, label]) => (
                     <button
                       key={src}
@@ -836,7 +865,48 @@ export default function AppBuildModal({ projectId, projectName, screens = [], to
 
             {/* Live Preview Iframe Stage */}
             <div className="flex-1 overflow-auto kf-dot-grid p-4 sm:p-6 flex justify-center items-start">
-              {previewSrcDoc ? (
+              {previewSource === 'compare' && activePreviewPage ? (
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 w-full">
+                  <div className="bg-white dark:bg-zinc-950 rounded-xl border border-line-strong shadow-xl overflow-hidden min-w-0">
+                    <div className="h-8 px-3 bg-panel-subtle border-b border-line flex items-center justify-between text-[11px] font-semibold text-fg-muted">
+                      <span>Desain Kanvas (Asli)</span>
+                      <span className="font-mono text-fg-subtle truncate">{activePreviewPage.slug}</span>
+                    </div>
+                    {compareCanvasSrcDoc ? (
+                      <iframe
+                        key={`cmp-canvas-${activePreviewPage.slug}-${previewDark}`}
+                        title={`Canvas ${activePreviewPage.title}`}
+                        sandbox="allow-scripts"
+                        srcDoc={compareCanvasSrcDoc}
+                        className="w-full h-[64vh] border-0 bg-white"
+                      />
+                    ) : (
+                      <div className="h-[64vh] flex items-center justify-center p-6 text-xs text-fg-subtle text-center">
+                        Halaman ini belum punya desain HTML di Kanvas.
+                      </div>
+                    )}
+                  </div>
+                  <div className="bg-white dark:bg-zinc-950 rounded-xl border border-line-strong shadow-xl overflow-hidden min-w-0">
+                    <div className="h-8 px-3 bg-panel-subtle border-b border-line flex items-center justify-between text-[11px] font-semibold text-fg-muted">
+                      <span>Kode Build (Export Preview)</span>
+                      <span className="font-mono text-fg-subtle truncate">{activePreviewPage.sourcePath || '—'}</span>
+                    </div>
+                    {compareCodeSrcDoc ? (
+                      <iframe
+                        key={`cmp-code-${activePreviewPage.slug}-${previewDark}`}
+                        title={`Build ${activePreviewPage.title}`}
+                        sandbox="allow-scripts"
+                        srcDoc={compareCodeSrcDoc}
+                        className="w-full h-[64vh] border-0 bg-white"
+                      />
+                    ) : (
+                      <div className="h-[64vh] flex items-center justify-center p-6 text-xs text-fg-subtle text-center">
+                        Belum ada file kode hasil build yang cocok untuk halaman ini. Klik <b>Build Ulang</b> pada tahap <b>Frontend ter-wire</b>.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : previewSrcDoc ? (
                 <div
                   style={{ width: VP_WIDTH[previewViewport], maxWidth: '100%' }}
                   className="bg-white dark:bg-zinc-950 rounded-xl border border-line-strong shadow-2xl overflow-hidden transition-all duration-200"

@@ -1,3 +1,5 @@
+import { buildFontsHeadTags } from '../../../shared/fonts';
+
 /**
  * Serialize design tokens into safe CSS custom property declarations for inline <style> blocks.
  * Prevents breaking out of `:root { ... }` via keys or values containing `<`, `>`, `{`, `}`, or `;`.
@@ -100,4 +102,47 @@ export function sanitizePreviewHtml(html: string): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Build a sandboxed preview srcdoc that matches CanvasBoard's rendering environment
+ * (Tailwind CDN darkMode:'class', Google Fonts, :root tokens, Lucide icons, box-sizing, color-scheme).
+ */
+export function buildStaticPreviewSrcDoc(
+  html: string,
+  tokens: Record<string, string>,
+  darkPreview: boolean,
+  options?: { extraCss?: string; extraRootCss?: string },
+): string {
+  const tokensCss = formatTokensCss(tokens);
+  const safe = sanitizePreviewHtml(html);
+  const extraRoot = options?.extraRootCss ? ` ${options.extraRootCss}` : '';
+  const extraCss = options?.extraCss || '';
+  return `<!doctype html>
+<html lang="id" class="${darkPreview ? 'dark' : ''}" style="color-scheme:${darkPreview ? 'dark' : 'light'}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  ${buildFontsHeadTags(tokens)}
+  <style>
+    :root { ${tokensCss}${extraRoot} }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; min-height: 100%; }
+    ${extraCss}
+  </style>
+</head>
+<body class="${darkPreview ? 'bg-zinc-950 text-zinc-100' : 'bg-white text-slate-900'}">
+${safe}
+<script>
+(function(){
+  function runLucide(){ try { if (window.lucide) window.lucide.createIcons(); } catch(e) {} }
+  runLucide();
+  window.addEventListener('load', runLucide);
+})();
+</script>
+</body>
+</html>`;
 }

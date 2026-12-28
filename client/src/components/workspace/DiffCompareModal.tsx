@@ -1,8 +1,7 @@
 import { useMemo, useState } from 'react';
 import { X, History, SplitSquareHorizontal } from 'lucide-react';
 import type { SnapshotRow } from '../../lib/api';
-import { formatTokensCss, sanitizePreviewHtml } from '../../lib/sanitizeHtml';
-import { buildFontsHeadTags } from '../../../../shared/fonts';
+import { buildStaticPreviewSrcDoc } from '../../lib/sanitizeHtml';
 
 interface Props {
   snapshot: SnapshotRow;
@@ -16,9 +15,7 @@ interface Props {
 }
 
 function buildDoc(html: string, tokens: Record<string, string>, darkPreview: boolean): string {
-  const tokensCss = formatTokensCss(tokens);
-  const safe = sanitizePreviewHtml(html);
-  return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>${buildFontsHeadTags(tokens)}<style>:root{${tokensCss}}html,body{margin:0;padding:0;}</style></head><body>${safe}</body></html>`;
+  return buildStaticPreviewSrcDoc(html, tokens, darkPreview);
 }
 
 export default function DiffCompareModal({

@@ -73,7 +73,9 @@ function buildStandaloneScreenHtml(
 ${bodyHtml}
 <script>
 (function(){
-  try { if (window.lucide) window.lucide.createIcons(); } catch(e) {}
+  function runLucide(){ try { if (window.lucide) window.lucide.createIcons(); } catch(e) {} }
+  runLucide();
+  window.addEventListener('load', runLucide);
   document.addEventListener('click', function(ev) {
     var nav = ev.target && ev.target.closest ? ev.target.closest('[data-nav]') : null;
     if (!nav) return;
@@ -186,16 +188,16 @@ function buildPlayerHtml(
 
     function renderDoc(html) {
       var vars = Object.keys(tokens).map(function(k) { return k + ':' + tokens[k] + ';'; }).join(' ');
-      return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      return '<!doctype html><html lang="id" class="' + (dark ? 'dark' : '') + '" style="color-scheme:' + (dark ? 'dark' : 'light') + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
         '<script src="https://cdn.tailwindcss.com"><\\/script>' +
         '<script>try{tailwind.config={darkMode:"class"};}catch(e){}<\\/script>' +
         '<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"><\\/script>' +
         (data.fontsHeadTags || '') +
         '<style>:root{' + vars + '}*{box-sizing:border-box}html,body{margin:0;padding:0;min-height:100%}[data-nav]{cursor:pointer}</style></head>' +
-        '<body class="' + (dark ? 'dark bg-zinc-950 text-zinc-100' : 'bg-white text-slate-900') + '">' + html +
+        '<body class="' + (dark ? 'bg-zinc-950 text-zinc-100' : 'bg-white text-slate-900') + '">' + html +
         '<script>(function(){' +
-        'if(' + (dark ? 'true' : 'false') + '){document.documentElement.classList.add("dark");}' +
-        'try{if(window.lucide)window.lucide.createIcons();}catch(e){}' +
+        'function runLucide(){try{if(window.lucide)window.lucide.createIcons();}catch(e){}}' +
+        'runLucide();window.addEventListener("load",runLucide);' +
         'function flash(){' +
         '  var old=document.getElementById("kf-hs");if(old)old.remove();' +
         '  var layer=document.createElement("div");layer.id="kf-hs";layer.style.cssText="position:fixed;inset:0;pointer-events:none;z-index:2147483640";' +

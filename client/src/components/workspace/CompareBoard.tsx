@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Monitor, Smartphone } from 'lucide-react';
-import { formatTokensCss, sanitizePreviewHtml } from '../../lib/sanitizeHtml';
-import { buildFontsHeadTags } from '../../../../shared/fonts';
+import { buildStaticPreviewSrcDoc } from '../../lib/sanitizeHtml';
 
 interface Props {
   html: string;
@@ -25,11 +24,10 @@ export default function CompareBoard({ html, screenTitle, screenSlug, tokens, da
     return () => ro.disconnect();
   }, []);
 
-  const srcdoc = useMemo(() => {
-    const tokensCss = formatTokensCss(tokens);
-    const safe = sanitizePreviewHtml(html);
-    return `<!doctype html><html class="${darkPreview ? 'dark' : ''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="https://cdn.tailwindcss.com"></script><script>try{tailwind.config={darkMode:'class'};}catch(e){}</script>${buildFontsHeadTags(tokens)}<style>:root{${tokensCss}}*{box-sizing:border-box;}html,body{margin:0;padding:0;min-height:100%;}</style></head><body>${safe}</body></html>`;
-  }, [html, tokens, darkPreview]);
+  const srcdoc = useMemo(
+    () => buildStaticPreviewSrcDoc(html, tokens, darkPreview),
+    [html, tokens, darkPreview],
+  );
 
   const avail = Math.max(360, boardW - 96);
   const desktopScale = Math.min(0.62, Math.max(0.26, (avail * 0.64) / 1440));

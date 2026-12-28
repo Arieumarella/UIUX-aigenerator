@@ -1484,6 +1484,7 @@ export default function Workspace() {
             projectId={project.id}
             projectName={project.name}
             screens={screens || []}
+            assets={assets || []}
             tokens={tokens}
             onClose={() => setAppBuildOpen(false)}
           />
