@@ -426,19 +426,20 @@ function stripBraceAttr(src: string, attrRe: RegExp): string {
   return out;
 }
 
-function findSvelteKitLayout(pagePath: string, allFiles: GeneratedFileItem[]): GeneratedFileItem | undefined {
-  if (!pagePath.toLowerCase().endsWith('.svelte')) return undefined;
+function findSvelteKitLayouts(pagePath: string, allFiles: GeneratedFileItem[]): GeneratedFileItem[] {
+  if (!pagePath.toLowerCase().endsWith('.svelte')) return [];
   const parts = pagePath.split('/');
   const routesIdx = parts.findIndex((p) => p.toLowerCase() === 'routes');
-  if (routesIdx === -1) return undefined;
-  // Walk upward from the page's folder to routes/ to find nearest +layout.svelte
+  if (routesIdx === -1) return [];
+  // Collect all ancestor +layout.svelte files from innermost upward to routes/+layout.svelte
+  const layouts: GeneratedFileItem[] = [];
   for (let i = parts.length - 1; i > routesIdx; i--) {
     const candidate = [...parts.slice(0, i), '+layout.svelte'].join('/');
     if (candidate === pagePath) continue;
     const found = allFiles.find((f) => f.path === candidate);
-    if (found) return found;
+    if (found) layouts.push(found);
   }
-  return undefined;
+  return layouts;
 }
 
 function stripSvelteOrVueTemplate(raw: string): string {
@@ -448,15 +449,22 @@ function stripSvelteOrVueTemplate(raw: string): string {
 }
 
 function extractPrimaryBranchFromQuotedExprs(src: string): string {
-  // Handle Svelte `class="px-4 {active ? 'bg-blue-600' : 'bg-slate-100'}"` cleanly
-  return src.replace(/\bclass="([^"]*)"/gi, (_m, clsVal: string) => {
-    if (!clsVal.includes('{')) return _m;
+  // Handle Svelte `class="px-4 {active ? 'bg-blue-600' : 'bg-slate-100'}"` (double or single quotes)
+  return src.replace(/\bclass=(["'])([\s\S]*?)\1/gi, (full, q: string, clsVal: string) => {
+    if (!clsVal.includes('{')) return full;
     const cleaned = clsVal.replace(/\{([^}]*)\}/g, (_em, expr: string) => {
       const firstStr = expr.match(/['"]([^'"]+)['"]/);
       return firstStr ? firstStr[1] : '';
     });
-    return `class="${cleaned.replace(/\s+/g, ' ').trim()}"`;
+    return `class=${q}${cleaned.replace(/\s+/g, ' ').trim()}${q}`;
   });
+}
+
+function stripBareTagShorthands(src: string): string {
+  // Remove Svelte shorthand attributes like `<button {disabled}>` or `<input {id} {required} />`
+  return src.replace(/<[a-zA-Z][^>]*>/g, (tag) =>
+    tag.replace(/\s+\{[a-zA-Z_$][a-zA-Z0-9_$]*\}(?=[\s/>])/g, ''),
+  );
 }
 
 function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFileItem[], depth = 0): string {
@@ -470,12 +478,12 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFil
     tpl = stripSvelteOrVueTemplate(tpl);
   }
 
-  // Wrap SvelteKit +page.svelte with its nearest +layout.svelte (Svelte 4 <slot /> and Svelte 5 {@render children()})
+  // Wrap SvelteKit +page.svelte with all ancestor +layout.svelte files (innermost -> root)
   if (depth === 0 && /(?:^|\/)\+page\.svelte$/i.test(file.path)) {
-    const layoutFile = findSvelteKitLayout(file.path, allFiles);
-    if (layoutFile) {
+    const layouts = findSvelteKitLayouts(file.path, allFiles);
+    const slotRe = /<slot(?:\s[^>]*)?(?:\/>|>\s*<\/slot>)|\{@render\s+children(?:\?\.)?\(\s*\)\s*\}/;
+    for (const layoutFile of layouts) {
       const layoutTpl = stripSvelteOrVueTemplate(layoutFile.content);
-      const slotRe = /<slot(?:\s[^>]*)?(?:\/>|>\s*<\/slot>)|\{@render\s+children(?:\?\.)?\(\s*\)\s*\}/;
       if (slotRe.test(layoutTpl)) {
         tpl = layoutTpl.replace(slotRe, tpl);
       }
@@ -531,12 +539,13 @@ function renderVueOrSvelteToHtml(file: GeneratedFileItem, allFiles: GeneratedFil
     '$1',
   );
 
-  // Strip Vue directives + Svelte 4/5 brace event/binding attributes cleanly (brace-balanced)
+  // Strip Vue directives + Svelte 4/5 brace event/binding attributes & bare shorthand props cleanly
   tpl = extractPrimaryBranchFromQuotedExprs(tpl);
   tpl = stripBraceAttr(
     tpl,
     /^\s+(?:on:[a-z|]+|on[a-z]+|bind:[a-z]+|class:[a-z0-9_-]+|style:[a-z0-9_-]+|in:[a-z]+|out:[a-z]+|transition:[a-z]+|animate:[a-z]+|use:[a-z]+)=\{/,
   );
+  tpl = stripBareTagShorthands(tpl);
 
   return tpl
     .replace(/<RouterLink\b/gi, '<a')
@@ -624,6 +633,8 @@ function isFrontendPageFile(file: GeneratedFileItem): boolean {
 function slugFromFilePath(filePath: string): string {
   const cleaned = filePath
     .replace(/^(?:.*\/)?(?:pages|views|templates|routes|app|public)\//i, '')
+    // Strip SvelteKit/Next.js route group segments like (app)/, (auth)/, (public)/
+    .replace(/\([^)/]+\)\//g, '')
     .replace(/(?:\/index|\/page|\/\+page)?\.(blade\.php|tsx|jsx|vue|svelte|php|html)$/i, '')
     .replace(/(?:Page|View|Screen)$/i, '')
     .replace(/^\+page$/i, 'home')

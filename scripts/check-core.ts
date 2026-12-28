@@ -35,7 +35,7 @@ const {
   resolveStackProfile,
 } = await import('../shared/appPresets.js');
 const { compactHtmlForClient } = await import('../server/services/appSpec.js');
-const { extractSafeCssVarsFromFiles, renderGeneratedFileToPreviewHtml } = await import('../client/src/lib/appPreview.js');
+const { extractSafeCssVarsFromFiles, renderGeneratedFileToPreviewHtml, buildAppPreviewPages } = await import('../client/src/lib/appPreview.js');
 
 // 1. safeRepoPath blocks traversal & invalid chars
 assert.equal(safeRepoPath('src/App.tsx'), 'src/App.tsx');
@@ -325,5 +325,17 @@ assert.ok(svelteOut.includes('class="px-4 bg-indigo-600"') && !svelteOut.include
 assert.ok(!svelteOut.includes('onclick='), 'Svelte 5 onclick handler stripped cleanly');
 assert.ok(!svelteOut.includes('KOSONG'), 'Svelte {#each}/{:else} drops empty branch');
 assert.ok(!svelteOut.includes('Sample Data'), `no stray Sample Data in Svelte output: ${svelteOut}`);
+
+// Nested SvelteKit route group + ancestor layouts + bare shorthand {disabled} + single-quoted dynamic class
+const nestedSvelteFiles = [
+  { path: 'frontend/src/routes/+layout.svelte', content: '<div class="root-shell">ROOT_NAV{@render children()}</div>' },
+  { path: 'frontend/src/routes/(app)/+layout.svelte', content: '<div class="app-shell">APP_SIDEBAR{@render children()}</div>' },
+  { path: 'frontend/src/routes/(app)/dashboard/+page.svelte', content: "<button {disabled} class='p-2 {ok ? \"bg-emerald-600\" : \"bg-red-600\"}'>OK</button>" },
+];
+const nestedPages = buildAppPreviewPages(nestedSvelteFiles, [], null, parityAssets);
+assert.equal(nestedPages[0]?.slug, 'dashboard', 'route group (app) stripped from slug');
+assert.ok(nestedPages[0]?.codeHtml?.includes('ROOT_NAV') && nestedPages[0]?.codeHtml?.includes('APP_SIDEBAR'), 'ancestor SvelteKit layouts chained');
+assert.ok(nestedPages[0]?.codeHtml?.includes("class='p-2 bg-emerald-600'"), 'single-quoted dynamic class resolved');
+assert.ok(!nestedPages[0]?.codeHtml?.includes('Sample Data'), `bare {disabled} stripped cleanly: ${nestedPages[0]?.codeHtml}`);
 
 console.log('check-core: OK');

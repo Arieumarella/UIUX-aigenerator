@@ -404,6 +404,8 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
   const doneSteps = buildState?.steps.filter((s) => s.status === 'done').length || 0;
   const totalSteps = buildState?.steps.length || 4;
 
+  const isLegacyBuild = buildState?.status === 'completed' && (buildState.builderVersion ?? 1) < 2;
+
   return (
     <div
       className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
@@ -862,6 +864,27 @@ export default function AppBuildModal({ projectId, projectName, screens = [], as
                 </button>
               </div>
             </div>
+
+            {/* Legacy build warning banner */}
+            {isLegacyBuild && !building && (
+              <div className="px-4 py-2.5 border-b border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <p className="text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    <b>Build lama terdeteksi:</b> kode frontend di project ini dibuat sebelum fitur port HTML Kanvas 1:1.
+                    Klik <b>Bangun Ulang Frontend</b> supaya tampilan <b>Kode Build</b> &amp; <b>Bandingkan</b> mengikuti Desain Kanvas.
+                  </span>
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => rebuildStep('client')}
+                  className="kf-btn-primary !py-1 !px-3 !text-xs shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Bangun Ulang Frontend
+                </button>
+              </div>
+            )}
 
             {/* Live Preview Iframe Stage */}
             <div className="flex-1 overflow-auto kf-dot-grid p-4 sm:p-6 flex justify-center items-start">

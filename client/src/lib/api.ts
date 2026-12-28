@@ -281,6 +281,7 @@ export interface AppBuildStateRow {
   conflicts: string[];
   warnings: string[];
   jobId?: string;
+  builderVersion?: number;
   error?: string;
   updatedAt: number;
 }

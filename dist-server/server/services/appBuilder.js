@@ -61,6 +61,7 @@ export function getAppBuild(projectId) {
             conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts : [],
             warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
             jobId: row.id,
+            builderVersion: typeof parsed.builderVersion === 'number' ? parsed.builderVersion : 1,
             updatedAt: row.updatedAt,
         };
     }
@@ -402,6 +403,7 @@ export function startAppWarningFix(projectId) {
                 streamBuffer: '',
                 resultJson: JSON.stringify({
                     preset,
+                    builderVersion: prevState?.builderVersion ?? 1,
                     spec,
                     steps: state.steps,
                     files: compiled,
@@ -485,6 +487,7 @@ export function updateAppBuildFile(projectId, rawPath, content) {
     const compiled = [...fileMap.entries()].map(([p, c]) => ({ path: p, content: c }));
     const payload = {
         preset: prev.preset,
+        builderVersion: prevState?.builderVersion ?? 1,
         spec,
         steps: tempRuntime.state.steps,
         files: compiled,
@@ -1274,6 +1277,7 @@ async function runAppBuild(runtime, presetId, targetSteps, signal, ctrl) {
         const jobId = crypto.randomUUID();
         const payload = {
             preset: presetId,
+            builderVersion: 2,
             spec,
             steps: state.steps,
             files: compiled,
@@ -1297,6 +1301,7 @@ async function runAppBuild(runtime, presetId, targetSteps, signal, ctrl) {
         })
             .run();
         state.jobId = jobId;
+        state.builderVersion = 2;
         state.conflicts = payload.conflicts;
         state.warnings = payload.warnings;
         state.status = 'completed';

@@ -504,6 +504,9 @@ export function resolveStackProfile(cfg, fallbackPresetId) {
     }
     // 6. Rust
     if (/\b(rust|axum|actix|rocket)\b/.test(be)) {
+        const svelteNote = fe.includes('svelte')
+            ? ' SvelteKit: put Google Fonts in frontend/src/app.html, Tailwind v4 + :root tokens in frontend/src/app.css, shared navbar/sidebar/footer in frontend/src/routes/+layout.svelte (using {@render children()}), pages in frontend/src/routes/**/+page.svelte, and static assets in frontend/static/assets/.'
+            : '';
         return {
             isNodeDefault: false,
             ecosystem: 'rust',
@@ -520,7 +523,7 @@ export function resolveStackProfile(cfg, fallbackPresetId) {
                 ? 'Typical: backend/src/db/mod.rs (mongodb client, typed serde structs, index creation, seed helper).'
                 : `Typical: backend/migrations/0001_init.sql, backend/src/db/mod.rs (SQLx/SeaORM models + pool + idempotent seed). ${dbEngineNote}`,
             apiTips: `Idiomatic Rust (${cfg.backend}): backend/src/main.rs, backend/src/routes/*.rs, backend/src/models/*.rs, backend/src/auth.rs (argon2/jwt/session extractor, serde + validator, structured AppError).`,
-            clientTips: `Separate frontend under frontend/ (${cfg.frontend}) consuming Rust REST endpoints under /api/*.`,
+            clientTips: `Separate frontend under frontend/ (${cfg.frontend}) consuming Rust REST endpoints under /api/*.${svelteNote}`,
             infraTips: 'Typical: backend/Cargo.toml, frontend/package.json (when JS frontend used), multi-stage Dockerfile, compose.yaml (frontend + backend + DB), .env.example, README.md.',
             conventions: 'Polyglot monorepo: Rust backend in backend/ (Cargo.toml, src/, migrations/) + frontend in frontend/ + root compose.yaml & README.md.',
         };

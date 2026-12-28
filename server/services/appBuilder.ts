@@ -75,6 +75,7 @@ export interface AppBuildState {
   conflicts: string[];
   warnings: string[];
   jobId?: string;
+  builderVersion?: number;
   error?: string;
   updatedAt: number;
 }
@@ -104,6 +105,7 @@ export function getAppBuild(projectId: string): AppBuildState | null {
   try {
     const parsed = JSON.parse(row.resultJson) as {
       preset?: AppPresetId;
+      builderVersion?: number;
       fileCount?: number;
       files?: unknown[];
       conflicts?: string[];
@@ -126,6 +128,7 @@ export function getAppBuild(projectId: string): AppBuildState | null {
       conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts : [],
       warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
       jobId: row.id,
+      builderVersion: typeof parsed.builderVersion === 'number' ? parsed.builderVersion : 1,
       updatedAt: row.updatedAt,
     };
   } catch {
@@ -487,6 +490,7 @@ export function startAppWarningFix(projectId: string): AppBuildState {
           streamBuffer: '',
           resultJson: JSON.stringify({
             preset,
+            builderVersion: prevState?.builderVersion ?? 1,
             spec,
             steps: state.steps,
             files: compiled,
@@ -573,6 +577,7 @@ export function updateAppBuildFile(
   const compiled: CompiledFile[] = [...fileMap.entries()].map(([p, c]) => ({ path: p, content: c }));
   const payload = {
     preset: prev.preset,
+    builderVersion: prevState?.builderVersion ?? 1,
     spec,
     steps: tempRuntime.state.steps,
     files: compiled,
@@ -1417,6 +1422,7 @@ async function runAppBuild(
     const jobId = crypto.randomUUID();
     const payload = {
       preset: presetId,
+      builderVersion: 2,
       spec,
       steps: state.steps,
       files: compiled,
@@ -1441,6 +1447,7 @@ async function runAppBuild(
       .run();
 
     state.jobId = jobId;
+    state.builderVersion = 2;
     state.conflicts = payload.conflicts;
     state.warnings = payload.warnings;
     state.status = 'completed';
